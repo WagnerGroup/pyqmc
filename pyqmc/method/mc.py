@@ -20,6 +20,7 @@ import h5py
 import logging
 import pyqmc.method.hdftools as hdftools
 import pyqmc.rng
+import pyqmc.threads
 import time
 
 
@@ -199,8 +200,8 @@ def vmc_parallel(
     # one independent stream per partition
     children = pyqmc.rng.get_rng(rng).spawn(len(config))
     runs = [
-        client.submit(
-            vmc_worker, wf, conf, tstep, nsteps_per_block, accumulators, rng=child
+        pyqmc.threads.submit(
+            client, vmc_worker, wf, conf, tstep, nsteps_per_block, accumulators, rng=child
         )
         for conf, child in zip(config, children)
     ]
@@ -304,9 +305,10 @@ def vmc(
         if verbose:
             print("-", end="", flush=True)
         if client is None:
-            block_avg, configs = vmc_worker(
-                wf, configs, tstep, nsteps_per_block, accumulators, rng=rng
-            )
+            with pyqmc.threads.limit():
+                block_avg, configs = vmc_worker(
+                    wf, configs, tstep, nsteps_per_block, accumulators, rng=rng
+                )
         else:
             block_avg, configs = vmc_parallel(
                 wf,

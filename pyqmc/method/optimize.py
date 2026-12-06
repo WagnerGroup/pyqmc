@@ -50,6 +50,7 @@ import numpy as np
 import pyqmc.method.mc
 import pyqmc.method.sample_many as sm
 import pyqmc.rng
+import pyqmc.threads
 import pyqmc.wftools
 from pyqmc.method.cgsr import cgsr_direction
 from pyqmc.method.minsr import (
@@ -346,12 +347,13 @@ def correlated_compute(
         wfs, configs, None, client=client, npartitions=npartitions, rng=rng, **kws
     )
     if client is None:
-        return correlated_compute_worker(wf, configs, params, transform, enacc, ref_wfs, rng=rng)
+        with pyqmc.threads.limit():
+            return correlated_compute_worker(wf, configs, params, transform, enacc, ref_wfs, rng=rng)
     config = configs.split(npartitions)
     children = rng.spawn(len(config))
     runs = [
-        client.submit(
-            correlated_compute_worker, wf, conf, params, transform, enacc, ref_wfs, rng=child
+        pyqmc.threads.submit(
+            client, correlated_compute_worker, wf, conf, params, transform, enacc, ref_wfs, rng=child
         )
         for conf, child in zip(config, children)
     ]

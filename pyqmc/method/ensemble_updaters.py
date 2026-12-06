@@ -39,6 +39,7 @@ import scipy.stats
 
 import pyqmc.method.sample_many
 import pyqmc.rng
+import pyqmc.threads
 from pyqmc.method.optimize import CGSRUpdate, MinSRUpdate, SRUpdate
 
 
@@ -86,10 +87,11 @@ def sample_overlap_derivatives(wfs, configs, transform, client=None, npartitions
     :returns: (nparameters, nwf, nwf) weighted derivatives averaged over configurations
     """
     if client is None:
-        total, nconfig = overlap_derivatives_worker(wfs, configs, transform)
+        with pyqmc.threads.limit():
+            total, nconfig = overlap_derivatives_worker(wfs, configs, transform)
         return total / nconfig
     runs = [
-        client.submit(overlap_derivatives_worker, wfs, conf, transform)
+        pyqmc.threads.submit(client, overlap_derivatives_worker, wfs, conf, transform)
         for conf in configs.split(npartitions)
     ]
     results = [r.result() for r in runs]

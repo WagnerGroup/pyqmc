@@ -35,6 +35,7 @@ import numpy as np
 
 import pyqmc.method.mc
 import pyqmc.rng
+import pyqmc.threads
 from pyqmc.observables.stochastic_reconfiguration import local_derivatives
 
 
@@ -68,14 +69,15 @@ def sample_derivatives(
     """Same as :func:`sample_derivatives_worker`, distributed over a client if one is given."""
     rng = pyqmc.rng.get_rng(rng)
     if client is None:
-        return sample_derivatives_worker(
-            wf, configs, transform, enacc, nodal_cutoff, rng=rng
-        )
+        with pyqmc.threads.limit():
+            return sample_derivatives_worker(
+                wf, configs, transform, enacc, nodal_cutoff, rng=rng
+            )
     config = configs.split(npartitions)
     children = rng.spawn(len(config))
     runs = [
-        client.submit(
-            sample_derivatives_worker, wf, conf, transform, enacc, nodal_cutoff, rng=child
+        pyqmc.threads.submit(
+            client, sample_derivatives_worker, wf, conf, transform, enacc, nodal_cutoff, rng=child
         )
         for conf, child in zip(config, children)
     ]

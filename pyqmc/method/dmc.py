@@ -18,6 +18,7 @@ import pyqmc.method.mc as mc
 import h5py
 import logging
 import pyqmc.rng
+import pyqmc.threads
 
 
 def limdrift(g, tau, acyrus=0.5):
@@ -288,7 +289,7 @@ def dmc_propagate_parallel(
     weight = np.array_split(weights, npartitions)
     children = pyqmc.rng.get_rng(rng).spawn(len(config))
     runs = [
-        client.submit(dmc_propagate, wf, conf, wt, *args, rng=child, **kwargs)
+        pyqmc.threads.submit(client, dmc_propagate, wf, conf, wt, *args, rng=child, **kwargs)
         for conf, wt, child in zip(config, weight, children)
     ]
     allresults = list(zip(*[r.result() for r in runs]))
@@ -409,13 +410,14 @@ def evaluate_energy_worker(configs, wf, en, *, rng=None):
 def evaluate_energies(wf, configs, en, client, npartitions, rng=None):
     rng = pyqmc.rng.get_rng(rng)
     if client is None:
-        return evaluate_energy_worker(configs, wf, en, rng=rng)
+        with pyqmc.threads.limit():
+            return evaluate_energy_worker(configs, wf, en, rng=rng)
 
     else:
         config = configs.split(npartitions)
         children = rng.spawn(len(config))
         runs = [
-            client.submit(evaluate_energy_worker, conf, wf, en, rng=child)
+            pyqmc.threads.submit(client, evaluate_energy_worker, conf, wf, en, rng=child)
             for conf, child in zip(config, children)
         ]
         ret = {}
@@ -546,19 +548,20 @@ def rundmc(
         )
     for block in range(blockoffset, nblocks):
         if client is None:
-            df_, configs, weights = dmc_propagate(
-                wf,
-                configs,
-                weights,
-                tstep,
-                branchcut_start * esigma,
-                e_trial=e_trial,
-                e_est=e_est,
-                nsteps=nsteps_per_block,
-                accumulators=accumulators,
-                ekey=ekey,
-                rng=rng,
-            )
+            with pyqmc.threads.limit():
+                df_, configs, weights = dmc_propagate(
+                    wf,
+                    configs,
+                    weights,
+                    tstep,
+                    branchcut_start * esigma,
+                    e_trial=e_trial,
+                    e_est=e_est,
+                    nsteps=nsteps_per_block,
+                    accumulators=accumulators,
+                    ekey=ekey,
+                    rng=rng,
+                )
         else:
             df_, configs, weights = dmc_propagate_parallel(
                 wf,

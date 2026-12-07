@@ -20,6 +20,7 @@ import os
 import h5py
 import pyqmc.method.hdftools as hdftools
 import pyqmc.rng
+import pyqmc.threads
 
 
 
@@ -85,7 +86,8 @@ def sample_overlap_run(wfs, configs, tstep, nsteps_per_block, nblocks, energy,
         if verbose:
             print("-", end="", flush=True)
         if client is None:
-            w, u, configs = sample_overlap_worker(wfs, configs, tstep, nsteps_per_block, energy, rng=rng)
+            with pyqmc.threads.limit():
+                w, u, configs = sample_overlap_worker(wfs, configs, tstep, nsteps_per_block, energy, rng=rng)
         else:
             w, u, configs = sample_overlap_client(wfs, configs, tstep, nsteps_per_block, energy, client, npartitions, rng=rng)
         hdf_save(hdf_file, w, u, dict(tstep=tstep), configs)
@@ -118,7 +120,7 @@ def sample_overlap_client(
     config = configs.split(npartitions)
     children = pyqmc.rng.get_rng(rng).spawn(len(config))
     runs = [
-        client.submit(sample_overlap_worker, wfs, conf, tstep, nsteps, energy, rng=child)
+        pyqmc.threads.submit(client, sample_overlap_worker, wfs, conf, tstep, nsteps, energy, rng=child)
         for conf, child in zip(config, children)
     ]
     confweight = np.array([len(c.configs) for c in config], dtype=float)

@@ -352,9 +352,9 @@ class CutoffFunc3dEvaluator:
             self._pade_slice = None
             self._pade_funcs = None
             self._other_indices = list(range(self.nbas))
-        self._other_val = [(i, basis_functions[i].value) for i in self._other_indices]
-        self._other_gv = [(i, basis_functions[i].gradient_value) for i in self._other_indices]
-        self._other_gl = [(i, basis_functions[i].gradient_laplacian) for i in self._other_indices]
+        self._other_val = [(i, getattr(basis_functions[i], "value", None)) for i in self._other_indices]
+        self._other_gv = [(i, getattr(basis_functions[i], "gradient_value", None)) for i in self._other_indices]
+        self._other_gl = [(i, getattr(basis_functions[i], "gradient_laplacian", None)) for i in self._other_indices]
 
     def __len__(self):
         return self.nbas

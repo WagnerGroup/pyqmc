@@ -342,14 +342,20 @@ class Slater(SettableNorm):
     def _testrow(self, e, vec, mask=None, spin=None):
         """vec is a nconfig,nmo vector which replaces row e"""
         s = int(e >= self._nelec[0]) if spin is None else spin
+        eeff = e - s * self._nelec[0]
+        inv_col = (
+            self._inverse[s][..., eeff]
+            if mask is None
+            else self._inverse[s][mask][..., eeff]
+        )
+        if len(self.parameters["det_coeff"]) == 1:
+            if vec.ndim == 3:
+                return np.sum(vec[:, 0, :] * inv_col[:, 0, :], axis=-1)
+            return np.sum(vec[..., 0, :] * inv_col[:, np.newaxis, 0, :], axis=-1)
+
         if mask is None:
             mask = [True] * vec.shape[0]
-
-        ratios = np.einsum(
-            "i...dj,idj...->i...d",
-            vec,
-            self._inverse[s][mask][..., e - s * self._nelec[0]],
-        )
+        ratios = np.einsum("i...dj,idj...->i...d", vec, inv_col)
 
         upref = np.amax(self._dets[0][1]).real
         dnref = np.amax(self._dets[1][1]).real
@@ -406,12 +412,14 @@ class Slater(SettableNorm):
     def _testrowderiv(self, e, vec, spin=None):
         """vec is a nconfig,nmo vector which replaces row e"""
         s = int(e >= self._nelec[0]) if spin is None else spin
+        inv_col = self._inverse[s][..., e - s * self._nelec[0]]
 
-        ratios = np.einsum(
-            "ei...dj,idj...->ei...d",
-            vec,
-            self._inverse[s][..., e - s * self._nelec[0]],
-        )
+        if len(self.parameters["det_coeff"]) == 1:
+            if vec.ndim == 4:
+                return np.sum(vec[:, :, 0, :] * inv_col[:, 0, :], axis=-1)
+            return np.sum(vec[..., 0, :] * inv_col[np.newaxis, :, np.newaxis, 0, :], axis=-1)
+
+        ratios = np.einsum("ei...dj,idj...->ei...d", vec, inv_col)
 
         det_array = self._det_array_cached()
         numer = np.einsum(

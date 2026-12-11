@@ -135,12 +135,10 @@ class JastrowSpin(SettableNorm):
             bupdate, bvals = self._b_update(e, epos, mask)
         else:
             aupdate, bupdate, bvals = [s[mask] for s in saved_values]
-        self._avalues[:, :, :, edown][mask] += aupdate - self._a_partial[e][mask]
-        self._bvalues[:, :, edown : edown + 2][mask] += (
-            bupdate - self._b_partial[e][mask]
-        )
-        self._a_partial[e][mask] = aupdate
-        self._update_b_partial(e, epos, mask, bvals)
+        self._avalues[mask, :, :, edown] += aupdate - self._a_partial[e, mask]
+        self._bvalues[mask, :, edown : edown + 2] += bupdate - self._b_partial[e, mask]
+        self._a_partial[e, mask] = aupdate
+        self._update_b_partial(e, epos, mask, bvals, bupdate)
         self._configscurrent.move(e, epos, mask)
 
     def _a_update(self, e, epos, mask):
@@ -232,7 +230,7 @@ class JastrowSpin(SettableNorm):
             self._not_e_cache = cache
         return cache[e]
 
-    def _update_b_partial(self, e, epos, mask, savedbvals):
+    def _update_b_partial(self, e, epos, mask, savedbvals, bupdate=None):
         r"""
           Calculate b (e-e) partial sum contributions from electron e
         _b_partial_e is the array :math:`B^p_{ils} = \sum_s b_l(r^i_{es}`, with e fixed; :math:`s` indexes over :math:`\uparrow` (:math:`\alpha`) and :math:`\downarrow` (:math:`\beta`) sums, not including electron e.
@@ -244,23 +242,22 @@ class JastrowSpin(SettableNorm):
               mask: mask over configs axis, only return values for configs where mask==True. b_partial_e might have a smaller configs axis than epos, _configscurrent, and _b_partial because of the mask.
         """
         nup = self._mol.nelec[0]
-        sep = nup - int(e < nup)
         not_e = self._get_not_e(e, self._nelec)
         edown = int(e >= nup)
-        dold = np.asarray(
-            epos.dist.dist_i(
-                self._configscurrent.configs[mask][:, not_e],
-                self._configscurrent.configs[mask, e],
-            )
-        )
+        cur_masked = self._configscurrent.configs[mask]
+        dold = epos.dist.dist_i(cur_masked[:, not_e], cur_masked[:, e])
         rold = _norm3(dold)
         eind, mind = np.ix_(not_e, mask)
 
         oldbvals = self.b_basis.value(dold, rold)
         bdiff = savedbvals - oldbvals
         self._b_partial[eind, mind, :, edown] += np.moveaxis(bdiff, 1, 0)
-        self._b_partial[e, ..., 0][mask] = savedbvals[..., :sep, :].sum(axis=-2)
-        self._b_partial[e, ..., 1][mask] = savedbvals[..., sep:, :].sum(axis=-2)
+        if bupdate is not None:
+            self._b_partial[e, mask] = bupdate
+        else:
+            sep = nup - int(e < nup)
+            self._b_partial[e, mask, :, 0] = savedbvals[..., :sep, :].sum(axis=-2)
+            self._b_partial[e, mask, :, 1] = savedbvals[..., sep:, :].sum(axis=-2)
 
     def value(self):
         """Compute the current log value of the wavefunction, divided by exp(log_norm);

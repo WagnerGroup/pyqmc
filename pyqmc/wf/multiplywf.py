@@ -134,25 +134,41 @@ class MultiplyWF:
         return np.prod(results[:, 0, :], axis=0), np.sum(results[:, 1, :], axis=0)
 
     def gradient(self, e, epos):
+        if len(self.wf_factors) == 2:
+            return self.wf_factors[0].gradient(e, epos) + self.wf_factors[1].gradient(e, epos)
         grads = [wf.gradient(e, epos) for wf in self.wf_factors]
         return np.sum(grads, axis=0)
 
     def testvalue(self, e, epos, mask=None):
+        if len(self.wf_factors) == 2:
+            t0, s0 = self.wf_factors[0].testvalue(e, epos, mask=mask)
+            t1, s1 = self.wf_factors[1].testvalue(e, epos, mask=mask)
+            return t0 * t1, (s0, s1)
         testvalues, saved_values = list(
             zip(*[wf.testvalue(e, epos, mask=mask) for wf in self.wf_factors])
         )
         return np.prod(testvalues, axis=0), saved_values
 
     def testvalue_many(self, e, epos, mask=None):
+        if len(self.wf_factors) == 2:
+            return self.wf_factors[0].testvalue_many(e, epos, mask=mask) * self.wf_factors[1].testvalue_many(e, epos, mask=mask)
         testvalues = [wf.testvalue_many(e, epos, mask=mask) for wf in self.wf_factors]
         return np.prod(testvalues, axis=0)
 
     def gradient_value(self, e, epos):
+        if len(self.wf_factors) == 2:
+            g0, v0, s0 = self.wf_factors[0].gradient_value(e, epos)
+            g1, v1, s1 = self.wf_factors[1].gradient_value(e, epos)
+            return g0 + g1, v0 * v1, (s0, s1)
         grad_vals = [wf.gradient_value(e, epos) for wf in self.wf_factors]
         grads, vals, saved_values = list(zip(*grad_vals))
         return np.sum(grads, axis=0), np.prod(vals, axis=0), saved_values
 
     def gradient_laplacian(self, e, epos):
+        if len(self.wf_factors) == 2:
+            g0, l0 = self.wf_factors[0].gradient_laplacian(e, epos)
+            g1, l1 = self.wf_factors[1].gradient_laplacian(e, epos)
+            return g0 + g1, l0 + l1 + 2.0 * (g0 * g1).sum(axis=0)
         grad_laps = [wf.gradient_laplacian(e, epos) for wf in self.wf_factors]
         grads, laps = list(zip(*grad_laps))
         cross_term = np.zeros(laps[0].shape, dtype=self.dtype)

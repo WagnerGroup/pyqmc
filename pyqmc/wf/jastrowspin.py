@@ -276,10 +276,8 @@ class JastrowSpin(SettableNorm):
         nup = self._mol.nelec[0]
 
         not_e = self._get_not_e(e, nelec)
-        dnew = np.asarray(
-            epos.dist.dist_i(self._configscurrent.configs[:, not_e], epos.configs)
-        )
-        dinew = np.asarray(epos.dist.dist_i(self.atom_coords, epos.configs))
+        dnew = epos.dist.dist_i(self._configscurrent.configs[:, not_e], epos.configs)
+        dinew = epos.dist.dist_i(self.atom_coords, epos.configs)
         rnew = _norm3(dnew)
         rinew = _norm3(dinew)
 
@@ -306,10 +304,8 @@ class JastrowSpin(SettableNorm):
         nup = self._mol.nelec[0]
 
         not_e = self._get_not_e(e, nelec)
-        dnew = np.asarray(
-            epos.dist.dist_i(self._configscurrent.configs[:, not_e], epos.configs)
-        )
-        dinew = np.asarray(epos.dist.dist_i(self.atom_coords, epos.configs))
+        dnew = epos.dist.dist_i(self._configscurrent.configs[:, not_e], epos.configs)
+        dinew = epos.dist.dist_i(self.atom_coords, epos.configs)
         rnew = _norm3(dnew)
         rinew = _norm3(dinew)
 
@@ -357,10 +353,8 @@ class JastrowSpin(SettableNorm):
         nup = self._mol.nelec[0]
 
         not_e = self._get_not_e(e, nelec)
-        dnew = np.asarray(
-            epos.dist.dist_i(self._configscurrent.configs[:, not_e], epos.configs)
-        )
-        dinew = np.asarray(epos.dist.dist_i(self.atom_coords, epos.configs))
+        dnew = epos.dist.dist_i(self._configscurrent.configs[:, not_e], epos.configs)
+        dinew = epos.dist.dist_i(self.atom_coords, epos.configs)
         rnew = _norm3(dnew)
         rinew = _norm3(dinew)
 

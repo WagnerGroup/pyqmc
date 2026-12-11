@@ -86,6 +86,10 @@ class JoinParameters:
 
 
 def sherman_morrison_ms(e, inv, vec):
+    if inv.shape[-1] == 1:
+        ratio = vec[:, :, 0] * inv[:, :, 0, 0]
+        invnew = (inv[:, :, 0, 0] / ratio)[:, :, np.newaxis, np.newaxis]
+        return ratio, invnew
     tmp = np.einsum("edk,edkj->edj", vec, inv)
     ratio = tmp[:, :, e]
     inv_ratio = inv[:, :, :, e] / ratio[:, :, np.newaxis]

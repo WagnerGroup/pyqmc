@@ -306,7 +306,7 @@ class Slater(SettableNorm):
         s = int(e >= self._nelec[0])
         if mask is None:
             mask = np.ones(epos.configs.shape[0], dtype=bool)
-        is_zero = np.sum(np.isinf(self._dets[s][1]))
+        is_zero = np.isinf(self._dets[s][1]).any()
         if is_zero:
             warnings.warn(
                 "Found a zero in the wave function. Recomputing everything. This should not happen often."
@@ -355,8 +355,10 @@ class Slater(SettableNorm):
         if len(self.parameters["det_coeff"]) == 1:
             if inv_col.ndim == 3:
                 if vec.ndim == 3:
-                    return np.sum(vec[:, 0, :] * inv_col[:, 0, :], axis=-1)
-                return np.sum(vec[..., 0, :] * inv_col[:, np.newaxis, 0, :], axis=-1)
+                    if inv_col.shape[-1] == 1:
+                        return vec[:, 0, 0] * inv_col[:, 0, 0]
+                    return (vec[:, 0, :] * inv_col[:, 0, :]).sum(axis=-1)
+                return (vec[..., 0, :] * inv_col[:, np.newaxis, 0, :]).sum(axis=-1)
             if vec.ndim == 3:
                 return np.einsum("ij,ijk->ik", vec[:, 0, :], inv_col[:, 0, :, :])
 
@@ -423,8 +425,10 @@ class Slater(SettableNorm):
 
         if len(self.parameters["det_coeff"]) == 1:
             if vec.ndim == 4:
-                return np.sum(vec[:, :, 0, :] * inv_col[:, 0, :], axis=-1)
-            return np.sum(vec[..., 0, :] * inv_col[np.newaxis, :, np.newaxis, 0, :], axis=-1)
+                if inv_col.shape[-1] == 1:
+                    return vec[:, :, 0, 0] * inv_col[:, 0, 0]
+                return (vec[:, :, 0, :] * inv_col[:, 0, :]).sum(axis=-1)
+            return (vec[..., 0, :] * inv_col[np.newaxis, :, np.newaxis, 0, :]).sum(axis=-1)
 
         ratios = np.einsum("ei...dj,idj...->ei...d", vec, inv_col)
 

@@ -42,6 +42,94 @@ def get_complex_phase(x):
     return x / np.abs(x)
 
 
+import ctypes
+from pyscf.gto.eval_gto import (
+    BLKSIZE as _PYSCF_BLKSIZE,
+    _get_intor_and_comp as _pyscf_get_intor_and_comp,
+    libcgto as _pyscf_libcgto,
+)
+from pyscf.gto.moleintor import make_loc as _pyscf_make_loc
+
+
+class _PySCFMolGTOEvaluator:
+    """Cached wrapper around PySCF's libcgto to avoid per-call Python/ctypes setup."""
+
+    def __getstate__(self):
+        return {"_mol": self._mol}
+
+    def __setstate__(self, state):
+        self.__init__(state["_mol"])
+
+    def __init__(self, mol):
+        self._mol = mol
+        self._atm = np.asarray(mol._atm, dtype=np.int32, order="C")
+        self._bas = np.asarray(mol._bas, dtype=np.int32, order="C")
+        self._env = np.asarray(mol._env, dtype=np.double, order="C")
+        self._natm = ctypes.c_int(self._atm.shape[0])
+        self._nbas = self._bas.shape[0]
+        self._nbas_c = ctypes.c_int(self._nbas)
+        self._shls_slice = (ctypes.c_int * 2)(0, self._nbas)
+        self._atm_ptr = self._atm.ctypes.data_as(ctypes.c_void_p)
+        self._bas_ptr = self._bas.ctypes.data_as(ctypes.c_void_p)
+        self._env_ptr = self._env.ctypes.data_as(ctypes.c_void_p)
+        self._cache = {}
+        self._non0tab = np.ones((1, self._nbas), dtype=np.uint8)
+        self._non0tab_ptr = self._non0tab.ctypes.data_as(ctypes.c_void_p)
+
+    def _get_entry(self, evalstr):
+        entry = self._cache.get(evalstr)
+        if entry is None:
+            eval_name, comp = _pyscf_get_intor_and_comp(self._mol, evalstr, None)
+            ao_loc = np.asarray(_pyscf_make_loc(self._bas, eval_name), dtype=np.int32, order="C")
+            nao = int(ao_loc[self._nbas] - ao_loc[0])
+            drv = getattr(_pyscf_libcgto, eval_name)
+            is_spinor = "spinor" in eval_name
+            is_deriv2 = "deriv2" in evalstr
+            entry = (
+                drv,
+                comp,
+                nao,
+                ao_loc,
+                ao_loc.ctypes.data_as(ctypes.c_void_p),
+                is_spinor,
+                is_deriv2,
+            )
+            self._cache[evalstr] = entry
+        return entry
+
+    def __call__(self, evalstr, primcoords):
+        drv, comp, nao, _ao_loc, ao_loc_ptr, is_spinor, is_deriv2 = self._get_entry(evalstr)
+        coords = np.asarray(primcoords, dtype=np.double, order="F")
+        ngrids = coords.shape[0]
+        nblk = (ngrids + _PYSCF_BLKSIZE - 1) // _PYSCF_BLKSIZE
+        if nblk > self._non0tab.shape[0]:
+            self._non0tab = np.ones((nblk, self._nbas), dtype=np.uint8)
+            self._non0tab_ptr = self._non0tab.ctypes.data_as(ctypes.c_void_p)
+        if is_spinor:
+            ao = np.empty((2, comp, nao, ngrids), dtype=np.complex128).transpose(0, 1, 3, 2)
+        else:
+            ao = np.empty((comp, nao, ngrids), dtype=np.double).transpose(0, 2, 1)
+        drv(
+            ctypes.c_int(ngrids),
+            self._shls_slice,
+            ao_loc_ptr,
+            ao.ctypes.data_as(ctypes.c_void_p),
+            coords.ctypes.data_as(ctypes.c_void_p),
+            self._non0tab_ptr,
+            self._atm_ptr,
+            self._natm,
+            self._bas_ptr,
+            self._nbas_c,
+            self._env_ptr,
+        )
+        if comp == 1:
+            ao = ao[:, 0] if is_spinor else ao[0]
+        if is_deriv2:
+            ao[4] += ao[7] + ao[9]
+            ao = ao[:5]
+        return ao
+
+
 def mol_eval_gto(mol, evalstr, primcoords):
     aos = mol.eval_gto(evalstr, primcoords)
     if "deriv2" in evalstr:
@@ -63,7 +151,7 @@ class MoleculeOrbitalEvaluator:
         self.ao_dtype = float  # evaluator.dtype
         self.mo_dtype = complex if iscomplex else self.ao_dtype
         if evaluate_orbitals_with == "pyscf":
-            self.eval_gto = functools.partial(mol_eval_gto, self._mol)
+            self.eval_gto = _PySCFMolGTOEvaluator(self._mol)
         elif evaluate_orbitals_with == "numba":
             import pyqmc.wf.numba.gto
 

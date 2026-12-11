@@ -144,18 +144,14 @@ class CutoffCuspFunction:
     def gradient_value(self, rvec, r):
         rcut = self.parameters["rcut"]
         gamma = self.parameters["gamma"]
-        r = r[..., np.newaxis]
-        y = r / rcut
-        y1 = y - 1
-
+        y1 = r / rcut - 1.0
         a = y1 * y1
-        b = (a * y1 + 1) / 3
-        ogb = 1 / (1 + gamma * b)
-        c = ogb * ogb / (rcut * r)
-
-        grad = -rvec * a * c * rcut
-        value = -np.squeeze(b * ogb, axis=-1) + 1 / (3 + gamma)
-        return grad, value * rcut
+        b = (a * y1 + 1.0) * (1.0 / 3.0)
+        ogb = 1.0 / (1.0 + gamma * b)
+        fac = -(a * ogb * ogb) / r
+        grad = rvec * fac[..., np.newaxis]
+        value = (-b * ogb + 1.0 / (3.0 + gamma)) * rcut
+        return grad, value
 
     def laplacian(self, rvec, r):
         return self.gradient_laplacian(rvec, r)[1]
@@ -163,20 +159,18 @@ class CutoffCuspFunction:
     def gradient_laplacian(self, rvec, r):
         rcut = self.parameters["rcut"]
         gamma = self.parameters["gamma"]
-        r = r[..., np.newaxis]
         y = r / rcut
-        y1 = y - 1
-
+        y1 = y - 1.0
         a = y1 * y1
-        b = (a * y1 + 1) / 3
-        c = 1 / (1 + gamma * b) ** 2 / r
-
-        grad = -a * c * rvec
-        temp = y1 - a * a * gamma / (1 + gamma * b)
+        b = (a * y1 + 1.0) * (1.0 / 3.0)
+        ogb = 1.0 / (1.0 + gamma * b)
+        c = ogb * ogb / r
+        grad = rvec * (-a * c)[..., np.newaxis]
+        temp = y1 - a * a * (gamma * ogb)
         temp *= y
         temp += a
-        lap = -c * 2 * temp
-        return grad, np.squeeze(lap, axis=-1)
+        lap = -2.0 * c * temp
+        return grad, lap
 
     def pgradient(self, rvec, r):
         r"""

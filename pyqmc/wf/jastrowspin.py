@@ -97,7 +97,7 @@ class JastrowSpin(SettableNorm):
         # Update bvalues according to spin case
         for j, d in enumerate([d_upup, d_updown, d_downdown]):
             d = np.asarray(d)
-            r = np.linalg.norm(d, axis=-1)
+            r = _norm3(d)
             self._bvalues[:, :, j] = np.sum(self.b_basis.value(d, r), axis=1)
 
         # electron-ion distances
@@ -161,7 +161,7 @@ class JastrowSpin(SettableNorm):
         else:
             d = np.asarray(epos.dist.pairwise(self.atom_coords, epos.configs[mask]))
             d = np.moveaxis(d, 2, 0)
-        r = np.linalg.norm(d, axis=-1)
+        r = _norm3(d)
         a_partial_e = self.a_basis.value(d, r)
         return a_partial_e
 
@@ -188,7 +188,7 @@ class JastrowSpin(SettableNorm):
         else:
             d = np.asarray(epos.dist.pairwise(current, epos.configs[mask]))
             d = np.moveaxis(d, 2, 0)
-        r = np.linalg.norm(d, axis=-1)
+        r = _norm3(d)
         b_partial_e = np.zeros((*r.shape[:-1], *self._b_partial.shape[2:]))
 
         bvals = self.b_basis.value(d, r)
@@ -213,7 +213,7 @@ class JastrowSpin(SettableNorm):
         d = np.asarray(
             epos.dist.dist_i(self._configscurrent.configs[mask], epos.configs[mask])
         )
-        r = np.linalg.norm(d, axis=-1)
+        r = _norm3(d)
         b_partial_e = np.zeros(
             (e.shape[0], *r.shape[:-1], *self._b_partial.shape[2:])
         )
@@ -325,12 +325,23 @@ class JastrowSpin(SettableNorm):
             dnew, rnew
         )  # (configs, electrons, basis, xyz)
         bcoeff = self.parameters["bcoeff"]
-        grad_c = (
-            np.matmul(bcoeff[:, edown], bgrad[:, :sep].sum(axis=1))
-            + np.matmul(bcoeff[:, 1 + edown], bgrad[:, sep:].sum(axis=1))
-        )
-        b_partial_e[..., 0] = bval[..., :sep, :].sum(axis=-2)
-        b_partial_e[..., 1] = bval[..., sep:, :].sum(axis=-2)
+        n_other = nelec - 1
+        if sep == 0:
+            b1 = bgrad[:, 0] if n_other == 1 else bgrad.sum(axis=1)
+            grad_c = np.matmul(bcoeff[:, 1 + edown], b1)
+            b_partial_e[..., 0] = 0.0
+            b_partial_e[..., 1] = bval[:, 0, :] if n_other == 1 else bval.sum(axis=-2)
+        elif sep == n_other:
+            b0 = bgrad[:, 0] if n_other == 1 else bgrad.sum(axis=1)
+            grad_c = np.matmul(bcoeff[:, edown], b0)
+            b_partial_e[..., 0] = bval[:, 0, :] if n_other == 1 else bval.sum(axis=-2)
+            b_partial_e[..., 1] = 0.0
+        else:
+            b0 = bgrad[:, 0] if sep == 1 else bgrad[:, :sep].sum(axis=1)
+            b1 = bgrad[:, sep] if (n_other - sep) == 1 else bgrad[:, sep:].sum(axis=1)
+            grad_c = np.matmul(bcoeff[:, edown], b0) + np.matmul(bcoeff[:, 1 + edown], b1)
+            b_partial_e[..., 0] = bval[:, 0, :] if sep == 1 else bval[:, :sep, :].sum(axis=-2)
+            b_partial_e[..., 1] = bval[:, sep, :] if (n_other - sep) == 1 else bval[:, sep:, :].sum(axis=-2)
 
         agrad, a_partial_e = self.a_basis.gradient_value(dinew, rinew)
         acoeff = self.parameters["acoeff"][:, :, edown]
@@ -373,13 +384,20 @@ class JastrowSpin(SettableNorm):
         bcoeff = self.parameters["bcoeff"]
         bc0 = bcoeff[:, edown]
         bc1 = bcoeff[:, 1 + edown]
-        grad_c += np.matmul(bc0, bgrad[:, :sep].sum(axis=1))
-        grad_c += np.matmul(bc1, bgrad[:, sep:].sum(axis=1))
-        lap += blap[:, :sep, :, 0].sum(axis=1) @ bc0
-        lap += blap[:, sep:, :, 0].sum(axis=1) @ bc1
+        n_other = nelec - 1
+        if sep > 0:
+            b0 = bgrad[:, 0] if sep == 1 else bgrad[:, :sep].sum(axis=1)
+            l0 = blap[:, 0, :, 0] if sep == 1 else blap[:, :sep, :, 0].sum(axis=1)
+            grad_c += np.matmul(bc0, b0)
+            lap += l0 @ bc0
+        if sep < n_other:
+            b1 = bgrad[:, sep] if (n_other - sep) == 1 else bgrad[:, sep:].sum(axis=1)
+            l1 = blap[:, sep, :, 0] if (n_other - sep) == 1 else blap[:, sep:, :, 0].sum(axis=1)
+            grad_c += np.matmul(bc1, b1)
+            lap += l1 @ bc1
 
         grad = grad_c.T
-        return grad, lap + np.sum(grad * grad, axis=0)
+        return grad, lap + (grad * grad).sum(axis=0)
 
     def testvalue(self, e, epos, mask=None):
         r"""

@@ -349,9 +349,12 @@ class Slater(SettableNorm):
             else self._inverse[s][mask][..., eeff]
         )
         if len(self.parameters["det_coeff"]) == 1:
+            if inv_col.ndim == 3:
+                if vec.ndim == 3:
+                    return np.sum(vec[:, 0, :] * inv_col[:, 0, :], axis=-1)
+                return np.sum(vec[..., 0, :] * inv_col[:, np.newaxis, 0, :], axis=-1)
             if vec.ndim == 3:
-                return np.sum(vec[:, 0, :] * inv_col[:, 0, :], axis=-1)
-            return np.sum(vec[..., 0, :] * inv_col[:, np.newaxis, 0, :], axis=-1)
+                return np.einsum("ij,ijk->ik", vec[:, 0, :], inv_col[:, 0, :, :])
 
         if mask is None:
             mask = [True] * vec.shape[0]

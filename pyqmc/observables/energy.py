@@ -14,6 +14,7 @@
 
 import numpy as np
 import pyqmc.configurations.distance as distance
+from pyqmc.wf.concatenatewf import leading_shape
 
 
 class OpenCoulomb:
@@ -55,11 +56,13 @@ def ii_energy(mol):
 
 
 def kinetic(configs, wf):
+    """:returns: kinetic energy and |grad ln psi|^2, each (nconf,), or (nwf, nconf) for a
+    multi-wf object"""
     nconf, nelec, ndim = configs.configs.shape
-    ke = np.zeros(nconf)
-    grad2 = np.zeros(nconf)
+    ke = np.zeros(leading_shape(wf) + (nconf,))
+    grad2 = np.zeros(leading_shape(wf) + (nconf,))
     for e in range(nelec):
         grad, lap = wf.gradient_laplacian(e, configs.electron(e))
         ke += -0.5 * lap.real
-        grad2 += np.sum(np.abs(grad) ** 2, axis=0)
+        grad2 += np.sum(np.abs(grad) ** 2, axis=-2)
     return ke, grad2

@@ -52,6 +52,7 @@ import pyqmc.method.sample_many as sm
 import pyqmc.rng
 import pyqmc.threads
 import pyqmc.wftools
+from pyqmc.wf.concatenatewf import require_single_wf
 from pyqmc.method.cgsr import cgsr_direction
 from pyqmc.method.minsr import (
     local_energy_error,
@@ -454,6 +455,7 @@ def optimize(
     :parameter rng: anything accepted by :func:`pyqmc.rng.get_rng`; None uses pyqmc's module generator
     :return: optimized wave function, list of per-step data
     """
+    require_single_wf(wf, "optimize", optimizes=True)
     updaters = list(updater) if isinstance(updater, (list, tuple)) else [updater]
     if line_search is True:
         line_search = LineSearch()

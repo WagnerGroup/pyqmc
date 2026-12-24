@@ -32,6 +32,7 @@ from pyqmc.method.ensemble_sampling import (
 from pyqmc.method.ensemble_updaters import EnsembleUpdater, build_updaters, make_updater  # noqa: F401
 from pyqmc.method.optimize import set_wf_params
 from pyqmc.wf.norm import can_set_norm
+from pyqmc.wf.concatenatewf import require_single_wf
 
 
 def _configs_to_hdf(hdf, configs):
@@ -349,6 +350,8 @@ def optimize_ensemble(
     Return:
         wfs (list): list of optimized wave functions
     """
+    for wf in wfs:
+        require_single_wf(wf, "optimize_ensemble", optimizes=True)
 
     rng = pyqmc.rng.get_rng(rng)
     if initial_vmc_warmup_kwargs is None:

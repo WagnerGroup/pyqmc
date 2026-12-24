@@ -16,6 +16,7 @@ import numpy as np
 import scipy.optimize
 import pyqmc.observables.energy
 from pyqmc.wf.norm import is_norm_key
+from pyqmc.wf.concatenatewf import require_single_wf
 
 
 def optvariance(energy, wf, coords, params=None, **kwargs):
@@ -36,6 +37,7 @@ def optvariance(energy, wf, coords, params=None, **kwargs):
       opt_variance, modifying params into optimized values.
 
     """
+    require_single_wf(wf, "optvariance", optimizes=True)
     if params is None:
         params = [k for k in wf.parameters.keys() if not is_norm_key(k)]
 

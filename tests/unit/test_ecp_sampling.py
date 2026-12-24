@@ -63,6 +63,16 @@ def test_default_naip():
         default_naip([{}, {}], naip=[6])
 
 
+def test_fixed_rejects_dropped_points(diamond_primitive):
+    """nselect_random=0 is allowed only when every point is evaluated deterministically."""
+    mol, _ = diamond_primitive
+    totaip = int(np.sum(FixedBudgetECP(mol).naip))
+    with pytest.raises(ValueError):
+        FixedBudgetECP(mol, nselect_deterministic=totaip - 1, nselect_random=0)
+    FixedBudgetECP(mol, nselect_deterministic=totaip, nselect_random=0)
+    FixedBudgetECP(mol, nselect_deterministic=totaip - 1, nselect_random=1)
+
+
 def test_fixed_selection_unbiased(diamond_primitive):
     """The fixed budget's random selection averages to the full evaluation."""
     mol, mf = diamond_primitive

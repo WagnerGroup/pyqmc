@@ -38,6 +38,50 @@ Return the laplacian Psi/ Psi. Conditions similar to gradient()
 Return the parameter gradient of Psi. 
 Returns d_p \Psi/\Psi as a dictionary of numpy arrays, which correspond to the parameter dictionary.
 
+---------------------------------
+Several states: multi-wf objects
+---------------------------------
+
+A multi-wf object evaluates several states at once. It has an attribute ``nwf``
+and the methods above, with a leading state axis on every result: for example,
+``value()`` returns phases and log values of shape ``(nwf, nconf)`` and
+``gradient(e, epos)`` returns ``(nwf, 3, nconf)``. The axis is present even when
+``nwf`` is 1. A single wave function has no ``nwf`` attribute.
+
+* ``Slater(mol, mf, states=...)`` takes a list of determinant lists, one per state.
+  The orbitals are evaluated once for all states, and a spin determinant used by
+  several states is computed once.
+* ``MultiplyWF`` with a multi-wf factor is a multi-wf object. A single factor, such
+  as a Jastrow, multiplies every state; two multi-wf factors multiply state by state
+  and must have the same ``nwf``.
+* ``ConcatenateWF(wfs)`` makes a multi-wf object from a list of single wave
+  functions. Each is evaluated separately.
+* ``SelectWF(wf, i)`` is state ``i`` of a multi-wf object as a single wave function.
+
+:func:`pyqmc.method.sample_many.sample_overlap` takes a multi-wf object (a list of
+single wave functions is wrapped in ``ConcatenateWF``). ``vmc``, ``rundmc``,
+``optimize``, ``optvariance``, and ``optimize_ensemble`` take single wave functions
+and raise ``ValueError`` for a multi-wf object; ``SelectWF`` gives one state for
+``vmc`` and ``rundmc``. ``pgradient`` is not available for multi-wf objects.
+
+A Jastrow-CI basis, one state per determinant, sharing the orbitals and the Jastrow:
+
+.. code-block:: python
+
+    from pyqmc.wf.determinant_tools import one_state_per_determinant
+    from pyqmc.method.sample_many import sample_overlap, normalize
+    from pyqmc.observables.accumulators_multiwf import EnergyAccumulatorMultipleWF
+
+    states = one_state_per_determinant(determinants)
+    wf = pyq.MultiplyWF(pyq.Slater(mol, mf, states=states), jastrow)
+    energy = EnergyAccumulatorMultipleWF(pyq.EnergyAccumulator(mol))
+    weighted, unweighted, configs = sample_overlap(wf, configs, energy)
+    avg, error = normalize(weighted, unweighted)
+    # avg["total"][i, j] = H_ij / sqrt(S_ii S_jj); avg["overlap"][i, j] = S_ij
+
+.. automodule:: pyqmc.wf.concatenatewf
+   :members:
+
 ----------------------
 Slater determinant
 ----------------------

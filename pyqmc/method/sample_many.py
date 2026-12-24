@@ -21,6 +21,7 @@ import h5py
 import pyqmc.method.hdftools as hdftools
 import pyqmc.rng
 import pyqmc.threads
+from pyqmc.wf.concatenatewf import as_multiwf
 
 
 
@@ -40,15 +41,16 @@ def hdf_save(hdf_file, weighted, unweighted, attr, configs):
             configs.to_hdf(hdf)
 
 
-def compute_weights(wfs):
+def compute_weights(wf):
     """
     computes psi_i* psi_j / rho for all i,j and for each configuration.
+
+    :parameter wf: a multi-wf object, or a list of wave functions (see
+        :func:`pyqmc.wf.concatenatewf.as_multiwf`)
     Returns:
       weights[wfi, wfj, config]
     """
-    phase, log_vals = [
-        np.nan_to_num(np.array(x)) for x in zip(*[wf.value() for wf in wfs])
-    ]
+    phase, log_vals = [np.nan_to_num(np.array(x)) for x in as_multiwf(wf).value()]
     ref = np.max(log_vals, axis=0)  # for numerical stability
     rho = np.mean(np.nan_to_num(np.exp(2 * (log_vals - ref))), axis=0)
     psi = phase * np.nan_to_num(np.exp(log_vals - ref))
@@ -68,7 +70,7 @@ def invert_list_of_dicts(A, asarray=True):
         return {k: [a[k] for a in A] for k in A[0].keys()}
 
 
-def sample_overlap_run(wfs, configs, tstep, nsteps_per_block, nblocks, energy,
+def sample_overlap_run(wf, configs, tstep, nsteps_per_block, nblocks, energy,
                           hdf_file=None, client=None, npartitions=None, verbose=False,
                           rng=None):
     """
@@ -87,9 +89,9 @@ def sample_overlap_run(wfs, configs, tstep, nsteps_per_block, nblocks, energy,
             print("-", end="", flush=True)
         if client is None:
             with pyqmc.threads.limit():
-                w, u, configs = sample_overlap_worker(wfs, configs, tstep, nsteps_per_block, energy, rng=rng)
+                w, u, configs = sample_overlap_worker(wf, configs, tstep, nsteps_per_block, energy, rng=rng)
         else:
-            w, u, configs = sample_overlap_client(wfs, configs, tstep, nsteps_per_block, energy, client, npartitions, rng=rng)
+            w, u, configs = sample_overlap_client(wf, configs, tstep, nsteps_per_block, energy, client, npartitions, rng=rng)
         hdf_save(hdf_file, w, u, dict(tstep=tstep), configs)
 
         if not allocated:
@@ -104,11 +106,11 @@ def sample_overlap_run(wfs, configs, tstep, nsteps_per_block, nblocks, energy,
     return weighted, unweighted, configs
 
 def sample_overlap_client(
-    wfs, configs, tstep, nsteps, energy, client, npartitions, rng=None
+    wf, configs, tstep, nsteps, energy, client, npartitions, rng=None
 ):
     """
     Sample nblocks, saving every block.
-    wfs: list of wave functions
+    wf: multi-wf object
     configs: pyqmc.config.Config
     tstep: float
     nsteps: int
@@ -120,7 +122,7 @@ def sample_overlap_client(
     config = configs.split(npartitions)
     children = pyqmc.rng.get_rng(rng).spawn(len(config))
     runs = [
-        pyqmc.threads.submit(client, sample_overlap_worker, wfs, conf, tstep, nsteps, energy, rng=child)
+        pyqmc.threads.submit(client, sample_overlap_worker, wf, conf, tstep, nsteps, energy, rng=child)
         for conf, child in zip(config, children)
     ]
     confweight = np.array([len(c.configs) for c in config], dtype=float)
@@ -144,12 +146,12 @@ def sample_overlap_client(
 
 
 @pyqmc.rng.worker
-def sample_overlap_worker(wfs, configs, tstep, nsteps, energy, *, rng=None):
+def sample_overlap_worker(wf, configs, tstep, nsteps, energy, *, rng=None):
     r"""Run nstep Metropolis steps to sample a distribution proportional to
-    :math:`\sum_i |\Psi_i|^2`, where :math:`\Psi_i` = wfs[i]
+    :math:`\sum_i |\Psi_i|^2`, where :math:`\Psi_i` is state i of the multi-wf object wf
     """
-    for wf in wfs:
-        wf.recompute(configs)
+    wf = as_multiwf(wf)
+    wf.recompute(configs)
     weighted_block = {}
     unweighted_block = {"acceptance": 0.0}
     nconf, nelec = configs.configs.shape[:2]
@@ -158,26 +160,23 @@ def sample_overlap_worker(wfs, configs, tstep, nsteps, energy, *, rng=None):
         acc = 0.0
         for e in range(nelec):  # a sweep
             # Propose move
-            grads = [np.real(wf.gradient(e, configs.electron(e)).T) for wf in wfs]
-            grad = mc.limdrift(np.mean(grads, axis=0))
+            grads = np.real(wf.gradient(e, configs.electron(e)))  # (nwf, 3, nconf)
+            grad = mc.limdrift(np.mean(grads, axis=0).T)
             gauss = rng.normal(scale=np.sqrt(tstep), size=(nconf, 3))
             newcoorde = configs.configs[:, e, :] + gauss + grad * tstep
             newcoorde = configs.make_irreducible(e, newcoorde)
             # print(configs.wrap)
 
             # Compute reverse move
-            grads, vals, saved_values = list(
-                zip(*[wf.gradient_value(e, newcoorde) for wf in wfs])
-            )
-            grads = [np.real(g.T) for g in grads]
-            new_grad = mc.limdrift(np.mean(grads, axis=0))
+            grads, vals, saved_values = wf.gradient_value(e, newcoorde)
+            new_grad = mc.limdrift(np.mean(np.real(grads), axis=0).T)
             forward = np.sum(gauss**2, axis=1)
             backward = np.sum((gauss + tstep * (grad + new_grad)) ** 2, axis=1)
 
             # Acceptance
             t_prob = np.exp(1 / (2 * tstep) * (forward - backward))
             wf_ratios = np.abs(vals) ** 2
-            log_values = np.real(np.array([wf.value()[1] for wf in wfs]))
+            log_values = np.real(wf.value()[1])
             weights = np.exp(2 * (log_values - log_values[0]))
 
             ratio = t_prob * np.sum(wf_ratios * weights, axis=0) / weights.sum(axis=0)
@@ -185,20 +184,17 @@ def sample_overlap_worker(wfs, configs, tstep, nsteps, energy, *, rng=None):
 
             # Update wave function
             configs.move(e, newcoorde, accept)
-            for wf, saved in zip(wfs, saved_values):
-                wf.updateinternals(
-                    e, newcoorde, configs, mask=accept, saved_values=saved
-                )
+            wf.updateinternals(e, newcoorde, configs, mask=accept, saved_values=saved_values)
             acc += np.mean(accept) / nelec
 
-        weights = compute_weights(wfs)
+        weights = compute_weights(wf)
         unweighted_dat = {}
         unweighted_dat["overlap"] = np.mean(weights, axis=-1)
         unweighted_dat["acceptance"] = acc
         rolling_average(unweighted_block, unweighted_dat, nsteps)
         # Collect rolling average
         if energy is not None:
-            weighted_dat = energy.avg(configs, wfs, weights)
+            weighted_dat = energy.avg(configs, wf, weights)
             rolling_average(weighted_block, weighted_dat, nsteps)
 
     return weighted_block, unweighted_block, configs
@@ -227,6 +223,11 @@ def sample_overlap(
 ):
     """Sample nblocks of the distribution proportional to sum_i |Psi_i|^2.
 
+    `wfs` is a multi-wf object whose states are the Psi_i, or a list of single
+    wave functions, which is wrapped in :class:`pyqmc.wf.concatenatewf.ConcatenateWF`.
+    `energy` is an accumulator whose ``avg(configs, wf, weights)`` receives that
+    multi-wf object.
+
     `verbose` prints one character per block, matching pyqmc.method.mc.vmc. It is
     off by default because callers that run several of these at once in threads
     get unreadable interleaved output.
@@ -240,7 +241,8 @@ def sample_overlap(
                 if "configs" in hdf.keys():
                     configs.load_hdf(hdf)
 
-    return sample_overlap_run(wfs, configs, tstep, nsteps_per_block, nblocks, energy, hdf_file, client, npartitions, verbose, rng=rng)
+    wf = as_multiwf(wfs)
+    return sample_overlap_run(wf, configs, tstep, nsteps_per_block, nblocks, energy, hdf_file, client, npartitions, verbose, rng=rng)
 
 def normalize(weighted, unweighted):
     """

@@ -150,6 +150,21 @@ class Slater(SettableNorm):
         * ``ncas``: int
         * ``mo_coeff``: :math:`(N_{\rm AO}, N_{\rm AO})` array
 
+    Several states at once
+
+    Passing ``states``, a list of determinant lists, makes a multi-wf object (see
+    :mod:`pyqmc.wf.concatenatewf`) with one state per list. The orbitals are
+    evaluated once for all states, and a spin determinant shared by several
+    states is computed once. For a Jastrow-CI basis of single determinants:
+
+    .. code-block:: python
+
+        states = determinant_tools.one_state_per_determinant(determinants)
+        wf = MultiplyWF(Slater(mol, mf, states=states), jastrow)
+
+    ``det_coeff`` holds the coefficients of all states, concatenated in order, and
+    ``log_norm`` has one entry per state. ``pgradient`` is not yet available for
+    several states.
     """
 
     def __init__(
@@ -162,6 +177,7 @@ class Slater(SettableNorm):
         determinants=None,
         eval_gto_precision=None,
         evaluate_orbitals_with="pyscf",
+        states=None,
     ):
         """
         For molecules, determinants should be a list of tuples, for example
@@ -177,8 +193,21 @@ class Slater(SettableNorm):
                
 
         determinants overrides any information in mc, if passed.
+
+        states is a list of determinant lists in the same format, one list per state;
+        it makes this a multi-wf object. Pass determinants or states, not both.
         """
         self.tol = -1 if tol is None else tol
+        orbital_tol = self.tol
+        self._det_state = None
+        if states is not None:
+            if determinants is not None:
+                raise ValueError("pass determinants or states, not both")
+            determinants, self._det_state = determinant_tools.flatten_states(states, self.tol)
+            # index of the first determinant of each state
+            self._state_starts = np.searchsorted(self._det_state, np.arange(len(states)))
+            orbital_tol = -1  # flatten_states has applied tol
+            self.nwf = len(states)
         self._mol = mol
         if hasattr(mc, "nelecas"):
             # In case nelecas overrode the information from the molecule object.
@@ -202,12 +231,14 @@ class Slater(SettableNorm):
             mc,
             twist=twist,
             determinants=determinants,
-            tol=self.tol,
+            tol=orbital_tol,
             eval_gto_precision=self.eval_gto_precision,
             evaluate_orbitals_with=evaluate_orbitals_with,
         )
 
         self.myparameters[NORM_KEY] = new_norm_parameter()  # see pyqmc.wf.norm
+        if self._multi:
+            self.myparameters[NORM_KEY] = np.zeros(self.nwf)
         self.parameters = JoinParameters([self.myparameters, self.orbitals.parameters])
 
         iscomplex = self.orbitals.mo_dtype == complex or bool(
@@ -230,6 +261,33 @@ class Slater(SettableNorm):
         # Blocks of 8 keep the peak memory at that of one electron at a time with no measurable
         # extra time (216 electrons, 27 k-points); small systems use one block per spin.
         self._ao_block = 8
+
+    @property
+    def _multi(self):
+        """Whether this Slater holds several states (constructed with states=)."""
+        return self._det_state is not None
+
+    def _sum_states(self, terms):
+        """Sum terms (..., ndet) over the determinants of each state: (nstates, ...)."""
+        return determinant_tools.sum_states(terms, self._state_starts)
+
+    def _public(self, x):
+        """Internal results carry a leading state axis; a single-state Slater drops it."""
+        return x if self._multi else x[0]
+
+    def log_norm(self):
+        if not self._multi:
+            return super().log_norm()
+        return np.array(self.parameters[NORM_KEY], dtype=float)
+
+    def set_log_norm(self, log_norm):
+        """Divide the wave function by exp(log_norm); for several states, (nwf,) values."""
+        if not self._multi:
+            return super().set_log_norm(log_norm)
+        log_norm = np.array(log_norm, dtype=float)
+        if log_norm.shape != (self.nwf,):
+            raise ValueError(f"expected {self.nwf} values, got shape {log_norm.shape}")
+        self.parameters[NORM_KEY] = log_norm
 
     def _mo_values(self, configs, s):
         """MO values (nconf, nelec_s, nmo) of the electrons of spin s, evaluating the AOs of
@@ -330,17 +388,26 @@ class Slater(SettableNorm):
         """Return logarithm of the wave function as noted in recompute(), divided by
         exp(log_norm); see pyqmc.wf.norm"""
         sign, logval = self._unnormalized_value()
-        return sign, logval - self.parameters[NORM_KEY][0]
+        logval = logval - np.asarray(self.parameters[NORM_KEY])[:, np.newaxis]
+        return self._public(sign), self._public(logval)
 
     def _unnormalized_value(self):
+        """(phase, log value), each (nstates, nconf); nstates is 1 for a single state."""
         updets = self._dets[0][:, :, self._det_map[0]]
         dndets = self._dets[1][:, :, self._det_map[1]]
-        return determinant_tools.compute_value(
+        if self._multi:
+            return determinant_tools.compute_value(
+                updets, dndets, self.parameters["det_coeff"], self._state_starts
+            )
+        sign, logval = determinant_tools.compute_value(
             updets, dndets, self.parameters["det_coeff"]
         )
+        return sign[np.newaxis], logval[np.newaxis]
 
     def _testrow(self, e, vec, mask=None, spin=None):
-        """vec is a nconfig,nmo vector which replaces row e"""
+        """vec is a nconfig,nmo vector which replaces row e.
+
+        :returns: ratios with a leading state axis, (nstates, nconfig, ...)"""
         s = int(e >= self._nelec[0]) if spin is None else spin
         if mask is None:
             mask = [True] * vec.shape[0]
@@ -364,6 +431,12 @@ class Slater(SettableNorm):
                 - dnref
             )
         ).T
+        if self._multi:
+            weighted = self.parameters["det_coeff"] * det_array.T  # (nconfig, ndet)
+            extra = (1,) * (ratios.ndim - 2)
+            numer = self._sum_states(ratios[..., self._det_map[s]] * weighted.reshape(weighted.shape[:1] + extra + weighted.shape[1:]))
+            denom = self._sum_states(weighted)
+            return numer / denom.reshape(denom.shape + extra)
         numer = np.einsum(
             "i...d,d,di->i...",
             ratios[..., self._det_map[s]],
@@ -378,7 +451,7 @@ class Slater(SettableNorm):
 
         if len(numer.shape) == 2:
             denom = denom[:, np.newaxis]
-        return numer / denom
+        return (numer / denom)[np.newaxis]
 
     def _det_array_cached(self):
         """The determinant prefactor used by _testrowderiv.
@@ -404,7 +477,9 @@ class Slater(SettableNorm):
         return self._det_array
 
     def _testrowderiv(self, e, vec, spin=None):
-        """vec is a nconfig,nmo vector which replaces row e"""
+        """vec is a nconfig,nmo vector which replaces row e.
+
+        :returns: ratios with a leading state axis, (nstates, ncomponents, nconfig, ...)"""
         s = int(e >= self._nelec[0]) if spin is None else spin
 
         ratios = np.einsum(
@@ -414,6 +489,12 @@ class Slater(SettableNorm):
         )
 
         det_array = self._det_array_cached()
+        if self._multi:
+            weighted = self.parameters["det_coeff"] * det_array.T  # (nconfig, ndet)
+            extra = (1,) * (ratios.ndim - 3)
+            numer = self._sum_states(ratios[..., self._det_map[s]] * weighted.reshape((1,) + weighted.shape[:1] + extra + weighted.shape[1:]))
+            denom = self._sum_states(weighted)[:, np.newaxis]
+            return numer / denom.reshape(denom.shape + extra)
         numer = np.einsum(
             "ei...d,d,di->ei...",
             ratios[..., self._det_map[s]],
@@ -429,7 +510,7 @@ class Slater(SettableNorm):
 
         if len(numer.shape) == 3:
             denom = denom[np.newaxis, :, np.newaxis]
-        return numer / denom
+        return (numer / denom)[np.newaxis]
 
     def _testcol(self, det, i, s, vec):
         """vec is a nconfig,nmo vector which replaces column i
@@ -450,7 +531,7 @@ class Slater(SettableNorm):
         mograd_vals = mograd[:, :, self._det_occup[s]]
 
         ratios = self._testrowderiv(e, mograd_vals)
-        return ratios[1:] / ratios[0]
+        return self._public(ratios[:, 1:] / ratios[:, :1])
 
     def gradient_value(self, e, epos):
         """Compute the gradient of the log wave function
@@ -463,11 +544,11 @@ class Slater(SettableNorm):
         mograd_vals = mograd[:, :, self._det_occup[s]]
 
         ratios = self._testrowderiv(e, mograd_vals)
-        derivatives = ratios[1:] / ratios[0]
+        derivatives = ratios[:, 1:] / ratios[:, :1]
         derivatives[~np.isfinite(derivatives)] = 0.0
-        values = ratios[0]
+        values = ratios[:, 0]
         values[~np.isfinite(values)] = 1.0
-        return derivatives, values, (aograd[:, 0], mograd[0])
+        return self._public(derivatives), self._public(values), (aograd[:, 0], mograd[0])
 
     def gradient_laplacian(self, e, epos):
         s = int(e >= self._nelec[0])
@@ -475,8 +556,8 @@ class Slater(SettableNorm):
         mo = self.orbitals.mos(ao, s)
         mo_vals = mo[:, :, self._det_occup[s]]
         ratios = self._testrowderiv(e, mo_vals)
-        ratios = ratios / ratios[:1]
-        return ratios[1:-1], ratios[-1]
+        ratios = ratios / ratios[:, :1]
+        return self._public(ratios[:, 1:-1]), self._public(ratios[:, -1])
 
     def testvalue(self, e, epos, mask=None):
         """
@@ -495,21 +576,22 @@ class Slater(SettableNorm):
             mo_vals = mo_vals.reshape(
                 -1, epos.configs.shape[1], mo_vals.shape[1], mo_vals.shape[2]
             )
-        return self._testrow(e, mo_vals, mask), (ao, mo)
+        return self._public(self._testrow(e, mo_vals, mask)), (ao, mo)
 
     def testvalue_many(self, e, epos, mask=None):
         """return the ratio between the current wave function and the wave function if
         electron e's position is replaced by epos for each electron"""
         s = (e >= self._nelec[0]).astype(int)
         ao = self.orbitals.aos(self._gtoval, epos, mask)
-        ratios = np.zeros((epos.configs.shape[0], e.shape[0]), dtype=self.dtype)
+        nstates = self.nwf if self._multi else 1
+        ratios = np.zeros((nstates, epos.configs.shape[0], e.shape[0]), dtype=self.dtype)
         for spin in [0, 1]:
             ind = s == spin
             mo = self.orbitals.mos(ao, spin)
             mo_vals = mo[..., self._det_occup[spin]]
-            ratios[:, ind] = self._testrow(e[ind], mo_vals, mask, spin=spin)
+            ratios[:, :, ind] = self._testrow(e[ind], mo_vals, mask, spin=spin)
 
-        return ratios
+        return self._public(ratios)
 
     def pgradient(self, keys=None):
         r"""Compute the parameter gradient of Psi.
@@ -534,10 +616,12 @@ class Slater(SettableNorm):
             orbital-coefficient derivatives, which require evaluating the AOs of every electron,
             are computed only if requested.
         """
+        if self._multi:
+            raise NotImplementedError("pgradient is not defined for a Slater with several states yet")
         d = {}
 
         # Det coeff
-        curr_val = self._unnormalized_value()
+        curr_val = [x[0] for x in self._unnormalized_value()]
         nonzero = curr_val[0] != 0.0
 
         # dets[spin][ (phase,log), configuration, determinant]

@@ -22,6 +22,7 @@ import pyqmc.method.hdftools as hdftools
 import pyqmc.rng
 import pyqmc.threads
 import time
+from pyqmc.wf.concatenatewf import require_single_wf
 
 
 def initial_guess(mol, nconfig, r=1.0, rng=None):
@@ -263,6 +264,7 @@ def vmc(
     :rtype: list of dictionaries, pyqmc.coord.Configs
 
     """
+    require_single_wf(wf, "vmc")
     rng = pyqmc.rng.get_rng(rng)
     if nsteps is not None:
         nblocks = nsteps

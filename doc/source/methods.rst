@@ -15,7 +15,7 @@ Overlap sampling (many states)
 ------------------------------
 
 .. automodule:: pyqmc.method.sample_many
-   :members: sample_overlap, normalize, compute_weights
+   :members: sample_overlap, normalize, compute_weights, guide_drift
 
 
 --------------------------

@@ -145,10 +145,25 @@ def sample_overlap_client(
 
 
 
+def guide_drift(grads, psi2):
+    r"""Drift of the guide distribution :math:`\rho = \sum_i |\Psi_i|^2`:
+    :math:`\nabla \ln \sqrt{\rho} = \sum_i w_i {\rm Re}\, \nabla \ln \Psi_i`, with
+    :math:`w_i = |\Psi_i|^2 / \sum_j |\Psi_j|^2`.
+
+    :parameter grads: (nwf, 3, nconf) real part of the gradient of ln Psi_i
+    :parameter psi2: (nwf, nconf) |Psi_i|^2, up to a factor per configuration
+    :returns: (nconf, 3), zero where every Psi_i is zero
+    """
+    total = np.sum(psi2, axis=0)
+    drift = np.einsum("wdc,wc->cd", grads, psi2)
+    return np.divide(drift, total[:, np.newaxis], out=np.zeros_like(drift), where=total[:, np.newaxis] > 0)
+
+
 @pyqmc.rng.worker
 def sample_overlap_worker(wf, configs, tstep, nsteps, energy, *, rng=None):
     r"""Run nstep Metropolis steps to sample a distribution proportional to
-    :math:`\sum_i |\Psi_i|^2`, where :math:`\Psi_i` is state i of the multi-wf object wf
+    :math:`\rho = \sum_i |\Psi_i|^2`, where :math:`\Psi_i` is state i of the multi-wf object wf.
+    Moves drift along :math:`\nabla \ln \sqrt{\rho}` (see :func:`guide_drift`).
     """
     wf = as_multiwf(wf)
     wf.recompute(configs)
@@ -159,27 +174,27 @@ def sample_overlap_worker(wf, configs, tstep, nsteps, energy, *, rng=None):
     for n in range(nsteps):
         acc = 0.0
         for e in range(nelec):  # a sweep
+            # |Psi_i|^2 relative to the largest state, per configuration
+            log_values = np.real(wf.value()[1])
+            psi2 = np.exp(2 * (log_values - np.max(log_values, axis=0)))
+
             # Propose move
             grads = np.real(wf.gradient(e, configs.electron(e)))  # (nwf, 3, nconf)
-            grad = mc.limdrift(np.mean(grads, axis=0).T)
+            grad = mc.limdrift(guide_drift(grads, psi2))
             gauss = rng.normal(scale=np.sqrt(tstep), size=(nconf, 3))
             newcoorde = configs.configs[:, e, :] + gauss + grad * tstep
             newcoorde = configs.make_irreducible(e, newcoorde)
-            # print(configs.wrap)
 
             # Compute reverse move
             grads, vals, saved_values = wf.gradient_value(e, newcoorde)
-            new_grad = mc.limdrift(np.mean(np.real(grads), axis=0).T)
+            new_psi2 = psi2 * np.abs(vals) ** 2
+            new_grad = mc.limdrift(guide_drift(np.real(grads), new_psi2))
             forward = np.sum(gauss**2, axis=1)
             backward = np.sum((gauss + tstep * (grad + new_grad)) ** 2, axis=1)
 
             # Acceptance
             t_prob = np.exp(1 / (2 * tstep) * (forward - backward))
-            wf_ratios = np.abs(vals) ** 2
-            log_values = np.real(wf.value()[1])
-            weights = np.exp(2 * (log_values - log_values[0]))
-
-            ratio = t_prob * np.sum(wf_ratios * weights, axis=0) / weights.sum(axis=0)
+            ratio = t_prob * np.sum(new_psi2, axis=0) / np.sum(psi2, axis=0)
             accept = ratio > rng.random(nconf)
 
             # Update wave function

@@ -21,6 +21,7 @@ import pyqmc.observables.ecp as ecp
 from pyqmc.observables.stochastic_reconfiguration import StochasticReconfiguration
 import copy
 from pyqmc.wf.norm import is_norm_key
+from pyqmc.wf.concatenatewf import is_multiwf
 import time
 from pyqmc.pbc.pbc import enforce_pbc
 
@@ -100,9 +101,13 @@ class EnergyAccumulator:
         )
 
     def __call__(self, configs, wf):
+        """:returns: dictionary of (nconf,) arrays, or (nwf, nconf) for a multi-wf object"""
         ee, ei, ii = self.coulomb.energy(configs)
         ecp_val = self.ecp(configs, wf)
         ke, grad2 = energy.kinetic(configs, wf)
+        if is_multiwf(wf):  # the Coulomb terms do not depend on the state
+            ee = np.broadcast_to(ee, ke.shape).copy()
+            ei = np.broadcast_to(ei, ke.shape).copy()
 
         return {
             "ke": np.asarray(ke),
@@ -114,7 +119,7 @@ class EnergyAccumulator:
         }
 
     def avg(self, configs, wf):
-        return {k: np.mean(it, axis=0) for k, it in self(configs, wf).items()}
+        return {k: np.mean(it, axis=-1) for k, it in self(configs, wf).items()}
 
     def nonlocal_tmoves(self, configs, wf, e, tau):
         return self.ecp.nonlocal_tmoves(configs, wf, e, tau)

@@ -34,4 +34,5 @@ from pyqmc.wf.slater import Slater
 from pyqmc.wf.jastrowspin import JastrowSpin
 from pyqmc.wf.multiplywf import MultiplyWF
 from pyqmc.wf.addwf import AddWF
+from pyqmc.wf.concatenatewf import ConcatenateWF, SelectWF
 from pyqmc.pbc.twists import create_supercell_twists

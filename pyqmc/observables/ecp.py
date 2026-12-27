@@ -35,6 +35,7 @@ from typing import NamedTuple
 import numpy as np
 import scipy.spatial.transform
 from pyqmc.rng import get_rng
+from pyqmc.wf.concatenatewf import leading_shape
 
 
 def make_ecp(mol, sampling="threshold", threshold=10, naip=None, **kwargs):
@@ -102,9 +103,10 @@ class ThresholdECP:
         self._has_ecp = mol._ecp != {}
 
     def __call__(self, configs, wf):
-        """:returns: (nconf,) ECP energy, summed over electrons and atoms."""
+        """:returns: (nconf,) ECP energy, summed over electrons and atoms; (nwf, nconf)
+        for a multi-wf object."""
         nconf, nelec = configs.configs.shape[0:2]
-        ecp_tot = np.zeros(nconf, dtype=wf.dtype)
+        ecp_tot = np.zeros(leading_shape(wf) + (nconf,), dtype=wf.dtype)
         for e in range(nelec):
             for atom, apos in self._atoms:
                 ecp_tot += self._electron_atom(configs, wf, e, atom, apos)["total"]
@@ -154,7 +156,7 @@ class ThresholdECP:
     def _electron_atom(self, configs, wf, e, atom, apos):
         """ECP contribution of electron e and one atom, local plus nonlocal."""
         nconf = configs.configs.shape[0]
-        ecp_val = np.zeros(nconf, dtype=wf.dtype)
+        ecp_val = np.zeros(leading_shape(wf) + (nconf,), dtype=wf.dtype)
 
         r_ea_vec = configs.dist.dist_i(apos, configs.configs[:, e, :]).reshape((-1, 3))
         r_ea = np.linalg.norm(r_ea_vec, axis=-1)
@@ -183,9 +185,9 @@ class ThresholdECP:
         if np.any(mask):
             ratio = wf.testvalue(e, epos, mask)[0]
         else:
-            ratio = np.zeros(P_l.shape[:2])
+            ratio = np.zeros(leading_shape(wf) + P_l.shape[:2])
 
-        ecp_val[mask] = np.einsum("ij,ik,ijk->i", ratio, masked_v_l, P_l)
+        ecp_val[..., mask] = np.einsum("...ij,ik,ijk->...i", ratio, masked_v_l, P_l)
         return {
             "total": ecp_val + local,
             "v_l": masked_v_l,
@@ -242,11 +244,18 @@ class FixedBudgetECP:
             if nselect_random is None
             else nselect_random
         )
+        if self.nselect_random < 1 and self.nselect_deterministic < totaip:
+            raise ValueError(
+                f"nselect_random={self.nselect_random} with nselect_deterministic={self.nselect_deterministic} "
+                f"would drop some of the {totaip} quadrature points without sampling them, which biases "
+                "the ECP energy. Use nselect_random >= 1, or nselect_deterministic >= the number of points."
+            )
         self.stochastic_rotation = stochastic_rotation
 
     def __call__(self, configs, wf):
-        """:returns: (nconf,) ECP energy, summed over electrons and atoms."""
-        ecp_val = np.zeros(configs.configs.shape[0], dtype=wf.dtype)
+        """:returns: (nconf,) ECP energy, summed over electrons and atoms; (nwf, nconf)
+        for a multi-wf object."""
+        ecp_val = np.zeros(leading_shape(wf) + (configs.configs.shape[0],), dtype=wf.dtype)
         for e in range(configs.configs.shape[1]):
             moves, epos, local_part = self._select_moves(configs, e)
             ecp_val += local_part
@@ -256,7 +265,7 @@ class FixedBudgetECP:
                 continue
             ratio = wf.testvalue(e, epos)[0]
             # n: nconf, a: quadrature point, l: angular momentum channel
-            ecp_val += np.einsum("na,nal->n", ratio, moves.v_l[:, :, :-1])
+            ecp_val += np.einsum("...na,nal->...n", ratio, moves.v_l[:, :, :-1])
         return ecp_val
 
     def nonlocal_tmoves(self, configs, wf, e, tau):

@@ -12,6 +12,7 @@
 # The above copyright notice and this permission notice shall be included in all
 # copies or substantial portions of the Software.
 import numpy as np
+from pyqmc.wf.concatenatewf import as_multiwf, single_wfs
 
 
 def invert_list_of_dicts(A, asarray=True):
@@ -34,15 +35,15 @@ class EnergyAccumulatorMultipleWF:
         self.enacc = enacc
         self._offset = offset
 
-    def avg(self, configs, wfs: list, weights: np.ndarray):
+    def avg(self, configs, wf, weights: np.ndarray):
         """
         weights: [nwf, nwf, configs]
-        wfs: [nwf]
+        wf: multi-wf object, or list of nwf wave functions
         configs: PeriodicConfigs or OpenConfigs object
         Returns: {key: [nwf, nwf]}
 
         """
-        energies = invert_list_of_dicts([self.enacc(configs, wf) for wf in wfs])
+        energies = self.enacc(configs, as_multiwf(wf))  # {key: (nwf, nconf)}
         weighted_dat = {}
         nconfig = configs.configs.shape[0]
         for k, en in energies.items():
@@ -67,15 +68,16 @@ class AdaptSingleAccumulator:
         """ """
         self.acc = acc
 
-    def avg(self, configs, wfs: list, weights: np.ndarray):
+    def avg(self, configs, wf, weights: np.ndarray):
         """
         weights: [nwf, nwf, configs]
-        wfs: [nwf]
+        wf: multi-wf object, or list of nwf wave functions; the single-wf accumulator
+            is called on each state (see pyqmc.wf.concatenatewf.single_wfs)
         configs: PeriodicConfigs or OpenConfigs object
         Returns: {key: [nwf, nwf]}
 
         """
-        quantities = invert_list_of_dicts([self.acc(configs, wf) for wf in wfs])
+        quantities = invert_list_of_dicts([self.acc(configs, w) for w in single_wfs(wf)])
         weighted_dat = {}
         nconfig = configs.configs.shape[0]
         for k, en in quantities.items():

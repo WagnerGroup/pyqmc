@@ -13,7 +13,7 @@
 # copies or substantial portions of the Software.
 
 import numpy as np
-from pyqmc.wf.multiplywf import Parameters, split_keys
+from pyqmc.wf.multiplywf import Parameters, split_keys, is_multiwf
 
 
 class AddWF:
@@ -23,8 +23,12 @@ class AddWF:
 
     def __init__(self, coeffs, wf_components):
         """
-        The wave function is sum coeffs[i] wf_components[i].
+        The wave function is sum coeffs[i] wf_components[i]. The components must be
+        single wave functions, not multi-wf objects.
         """
+        for i, wf in enumerate(wf_components):
+            if is_multiwf(wf):
+                raise ValueError(f"component {i} is a multi-wf object; AddWF takes single wave functions")
         self.coeffs = coeffs
         self.wf_components = wf_components
         self.parameters = Parameters([wf.parameters for wf in wf_components])

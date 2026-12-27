@@ -19,6 +19,7 @@ import h5py
 import logging
 import pyqmc.rng
 import pyqmc.threads
+from pyqmc.wf.concatenatewf import require_single_wf
 
 
 def limdrift(g, tau, acyrus=0.5):
@@ -478,6 +479,7 @@ def rundmc(
       weights: The final weights from this calculation
     :rtype: list of dictionaries, pyqmc.coord.Configs, ndarray
     """
+    require_single_wf(wf, "rundmc")
     rng = pyqmc.rng.get_rng(rng)
 
     if nsteps_per_block is None:

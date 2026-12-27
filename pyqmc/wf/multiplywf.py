@@ -16,6 +16,12 @@ import numpy as np
 from pyqmc.wf.norm import can_set_norm
 
 
+def is_multiwf(wf):
+    """Whether wf is a multi-wf object, whose results carry a leading wf axis; see
+    pyqmc.wf.concatenatewf."""
+    return hasattr(wf, "nwf")
+
+
 def split_keys(keys, nwf):
     """Split parameter names prefixed as by :class:`Parameters` ("wf1...", "wf2...") into the
     names for each of the nwf wave functions. None (all parameters) stays None for each."""
@@ -80,32 +86,57 @@ class Parameters:
                 yield self.data[k1][k2]
 
 
+def _broadcast(arrays):
+    """Stack factor results on a new leading axis, broadcasting a single wave
+    function's results against a multi-wf object's leading wf axis."""
+    return np.array(np.broadcast_arrays(*arrays))
+
+
 class MultiplyWF:
     """
     A general representation of a wavefunction as a product of multiple wf_factors
+
+    Factors may be multi-wf objects (see :mod:`pyqmc.wf.concatenatewf`). If any is,
+    the product is a multi-wf object with the same number of states: a single
+    wave function factor, such as a Jastrow, multiplies every state, and two
+    multi-wf factors multiply state by state, so they must have the same nwf.
     """
 
     def __init__(self, *wf_factors, norm_factor=None):
         """
         :parameter wf_factors: the wave functions to multiply
         :parameter int norm_factor: index of the factor that sets the norm of the
-            product (see pyqmc.wf.norm). Defaults to the first factor that can.
+            product (see pyqmc.wf.norm). Defaults to the first factor that can; for a
+            multi-wf product, the first multi-wf factor that can.
         """
         self.wf_factors = [*wf_factors]
         self.parameters = Parameters([wf.parameters for wf in wf_factors])
         iscomplex = bool(sum(wf.dtype == complex for wf in wf_factors))
         self.dtype = complex if iscomplex else float
+
+        nwf = {wf.nwf for wf in wf_factors if is_multiwf(wf)}
+        if len(nwf) > 1:
+            raise ValueError(f"multi-wf factors have different numbers of states: {sorted(nwf)}")
+        multi = len(nwf) == 1
+        if multi:
+            self.nwf = nwf.pop()
+
+        def can_be_norm_factor(wf):
+            return can_set_norm(wf) and (is_multiwf(wf) or not multi)
+
         if norm_factor is None:
-            norm_factor = next((i for i, wf in enumerate(wf_factors) if can_set_norm(wf)), None)
+            norm_factor = next((i for i, wf in enumerate(wf_factors) if can_be_norm_factor(wf)), None)
         elif not can_set_norm(wf_factors[norm_factor]):
             raise ValueError(f"factor {norm_factor} cannot set its norm")
+        elif not can_be_norm_factor(wf_factors[norm_factor]):
+            raise ValueError(f"factor {norm_factor} has one state; it cannot set the norms of {self.nwf} states")
         self.norm_factor = norm_factor
 
     def can_set_norm(self):
         return self.norm_factor is not None
 
     def log_norm(self):
-        """The sum of the factors' log_norm values."""
+        """The sum of the factors' log_norm values; (nwf,) for a multi-wf product."""
         return sum(wf.log_norm() for wf in self.wf_factors if can_set_norm(wf))
 
     def set_log_norm(self, log_norm):
@@ -119,7 +150,7 @@ class MultiplyWF:
         for wf in self.wf_factors:
             results = wf.recompute(configs)
             signs = signs * results[0]
-            vals += results[1]
+            vals = vals + results[1]
         return signs, vals
 
     def updateinternals(self, e, epos, configs, mask=None, saved_values=None):
@@ -129,42 +160,46 @@ class MultiplyWF:
             wf.updateinternals(e, epos, configs, mask=mask, saved_values=saved_val)
 
     def value(self):
-        results = [wf.value() for wf in self.wf_factors]
-        results = np.array([*results])
-        return np.prod(results[:, 0, :], axis=0), np.sum(results[:, 1, :], axis=0)
+        phases, logvals = zip(*[wf.value() for wf in self.wf_factors])
+        results = _broadcast(phases + logvals)  # one common dtype, as for a single array
+        n = len(self.wf_factors)
+        return np.prod(results[:n], axis=0), np.sum(results[n:], axis=0)
 
     def gradient(self, e, epos):
         grads = [wf.gradient(e, epos) for wf in self.wf_factors]
-        return np.sum(grads, axis=0)
+        return np.sum(_broadcast(grads), axis=0)
 
     def testvalue(self, e, epos, mask=None):
         testvalues, saved_values = list(
             zip(*[wf.testvalue(e, epos, mask=mask) for wf in self.wf_factors])
         )
-        return np.prod(testvalues, axis=0), saved_values
+        return np.prod(_broadcast(testvalues), axis=0), saved_values
 
     def testvalue_many(self, e, epos, mask=None):
         testvalues = [wf.testvalue_many(e, epos, mask=mask) for wf in self.wf_factors]
-        return np.prod(testvalues, axis=0)
+        return np.prod(_broadcast(testvalues), axis=0)
 
     def gradient_value(self, e, epos):
         grad_vals = [wf.gradient_value(e, epos) for wf in self.wf_factors]
         grads, vals, saved_values = list(zip(*grad_vals))
-        return np.sum(grads, axis=0), np.prod(vals, axis=0), saved_values
+        return np.sum(_broadcast(grads), axis=0), np.prod(_broadcast(vals), axis=0), saved_values
 
     def gradient_laplacian(self, e, epos):
         grad_laps = [wf.gradient_laplacian(e, epos) for wf in self.wf_factors]
         grads, laps = list(zip(*grad_laps))
+        grads, laps = _broadcast(grads), _broadcast(laps)
         cross_term = np.zeros(laps[0].shape, dtype=self.dtype)
         nwf = len(self.wf_factors)
         for i in range(nwf):
             for j in range(i + 1, nwf):
-                cross_term += np.sum(grads[i] * grads[j], axis=0)
+                cross_term += np.sum(grads[i] * grads[j], axis=-2)
         return np.sum(grads, axis=0), np.sum(laps, axis=0) + cross_term * 2
 
     def pgradient(self, keys=None):
         """:parameter keys: the (prefixed) parameter names whose gradients are needed, or None
         for all. Factors may still return gradients that were not requested."""
+        if is_multiwf(self):
+            raise NotImplementedError("pgradient is not defined for multi-wf objects yet")
         split = split_keys(keys, len(self.wf_factors))
         return Parameters([wf.pgradient(k) for wf, k in zip(self.wf_factors, split)])
 

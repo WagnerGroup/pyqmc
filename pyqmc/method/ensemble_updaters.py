@@ -41,6 +41,7 @@ import pyqmc.method.sample_many
 import pyqmc.rng
 import pyqmc.threads
 from pyqmc.method.optimize import CGSRUpdate, MinSRUpdate, SRUpdate
+from pyqmc.wf.concatenatewf import as_multiwf, single_wfs
 
 
 def _block_sem(blocks):
@@ -61,8 +62,9 @@ class _OverlapDerivativeAccumulator:
     def __init__(self, transform):
         self.transform = transform
 
-    def avg(self, configs, wfs, weights):
-        dp = self.transform.serialize_pgradient(wfs[-1])
+    def avg(self, configs, wf, weights):
+        """:parameter wf: a ConcatenateWF or list of wave functions, the last of which is this state"""
+        dp = self.transform.serialize_pgradient(single_wfs(wf)[-1])
         nconfig = weights.shape[-1]
         return {"wtdp": np.einsum("cp,jkc->pjk", dp, weights, optimize=True) / nconfig}
 
@@ -73,10 +75,10 @@ def overlap_derivatives_worker(wfs, configs, transform):
 
     :returns: ((nparameters, nwf, nwf) sum over configurations, number of configurations)
     """
-    for wf in wfs:
-        wf.recompute(configs)
-    dp = transform.serialize_pgradient(wfs[-1])
-    weights = pyqmc.method.sample_many.compute_weights(wfs)
+    wf = as_multiwf(wfs)
+    wf.recompute(configs)
+    dp = transform.serialize_pgradient(single_wfs(wf)[-1])
+    weights = pyqmc.method.sample_many.compute_weights(wf)
     return np.einsum("cp,jkc->pjk", dp, weights, optimize=True), weights.shape[-1]
 
 

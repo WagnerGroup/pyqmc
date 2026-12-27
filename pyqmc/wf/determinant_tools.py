@@ -70,9 +70,13 @@ def create_packed_objects(deters, tol=0):
     return np.array(detwt), occup, np.array(map_dets)
 
 
-def compute_value(updets, dndets, det_coeffs):
+def compute_value(updets, dndets, det_coeffs, state_starts=None):
     """
     Given the up and down determinant values, safely compute the total log wave function.
+
+    :parameter state_starts: for several states whose determinants are contiguous, the
+        index of the first determinant of each state (see :func:`flatten_states`); the
+        results are then (nstates, nconf)
     """
     upref = np.amax(updets[1]).real
     dnref = np.amax(dndets[1]).real
@@ -80,11 +84,51 @@ def compute_value(updets, dndets, det_coeffs):
     logvals = updets[1] - upref + dndets[1] - dnref
 
     phases = updets[0] * dndets[0]
-    wf_val = np.einsum("d,id->i", det_coeffs, phases * np.exp(logvals))
+    if state_starts is None:
+        wf_val = np.einsum("d,id->i", det_coeffs, phases * np.exp(logvals))
+    else:
+        wf_val = sum_states(det_coeffs * phases * np.exp(logvals), state_starts)
 
     wf_sign = np.nan_to_num(wf_val / np.abs(wf_val))
     wf_logval = np.nan_to_num(np.log(np.abs(wf_val)) + upref + dnref)
     return wf_sign, wf_logval
+
+
+def sum_states(terms, state_starts):
+    """Sum terms (..., ndet) over the determinants of each state.
+
+    :parameter state_starts: index of the first determinant of each state; the
+        determinants of a state are contiguous
+    :returns: (nstates, ...)
+    """
+    return np.moveaxis(np.add.reduceat(terms, state_starts, axis=-1), -1, 0)
+
+
+def flatten_states(states, tol):
+    """Concatenate the determinant lists of several states.
+
+    :parameter states: list of determinant lists, each in the format
+        :func:`create_packed_objects` takes
+    :parameter tol: determinants with |weight| <= tol are dropped
+    :returns: (determinants, (ndet,) index of the state each determinant belongs to).
+        The determinants of each state are contiguous and in order.
+    """
+    determinants, det_state = [], []
+    for s, state in enumerate(states):
+        kept = [d for d in state if np.abs(d[0]) > tol]
+        if len(kept) == 0:
+            raise ValueError(f"state {s} has no determinant with |weight| > {tol}")
+        determinants.extend(kept)
+        det_state.extend([s] * len(kept))
+    return determinants, np.array(det_state, dtype=int)
+
+
+def one_state_per_determinant(determinants):
+    """States for :class:`pyqmc.wf.slater.Slater`, one per determinant, each with weight 1.
+
+    :parameter determinants: list of (weight, occupation); the weights are ignored
+    """
+    return [[(1.0, occupation)] for _, occupation in determinants]
 
 
 def flatten_determinants(determinants, max_orb, kinds):

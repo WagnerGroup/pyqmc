@@ -18,6 +18,7 @@ import pyscf.pbc.gto.cell
 import pyqmc.configurations.distance
 import pyqmc.configurations.coord
 import functools
+import itertools
 
 """
 The evaluators have the concept of a 'set' of atomic orbitals, that may apply to 
@@ -164,8 +165,7 @@ class PBCOrbitalEvaluatorKpoints:
         self.get_wrapphase = get_wrapphase_complex if iscomplex else get_wrapphase_real
 
         self.rcut = _estimate_rcut(self._cell, eval_gto_precision)
-        Ls = self._cell.get_lattice_Ls(rcut=self.rcut.max(), dimension=3)
-        self.Ls = Ls[np.argsort(np.linalg.norm(Ls, axis=1))]
+        self.Ls = lattice_images(self._cell, self.rcut.max())
         if evaluate_orbitals_with == "pyscf":
             self.eval_gto = functools.partial(cell_eval_gto, self)
         elif evaluate_orbitals_with == "numba":
@@ -259,6 +259,40 @@ class PBCOrbitalEvaluatorKpoints:
 
         """
         return self.param_split[spin], ao
+
+
+def cell_circumsphere(cell):
+    """Center and radius of the smallest sphere centered on the cell center that
+    contains the cell."""
+    a = cell.lattice_vectors()
+    center = a.sum(axis=0) / 2
+    corners = np.array(list(itertools.product([0, 1], repeat=3))) @ a
+    return center, np.linalg.norm(corners - center, axis=1).max()
+
+
+def lattice_images(cell, rcut):
+    """Lattice vectors L, sorted by length, for which some point in the cell is
+    within rcut of an atom image R_a + L.
+
+    Orbitals are evaluated at points wrapped into the cell, not at atoms, so this
+    differs from cell.get_lattice_Ls(rcut), which keeps L by atom-atom distance.
+    Uses the bound |R_a + L - center| <= rcut + circumradius, which every needed L
+    satisfies.
+
+    :parameter rcut: scalar, or (natom,) cutoff radius for each atom
+    """
+    a = cell.lattice_vectors()
+    center, radius = cell_circumsphere(cell)
+    offsets = cell.atom_coords() - center
+    reach = np.broadcast_to(rcut, len(offsets)) + radius
+    # |n_i| = |L . b_i| <= |L| |b_i| with b_i the rows of inv(a).T
+    lmax = (reach + np.linalg.norm(offsets, axis=1)).max()
+    nmax = np.ceil(lmax * np.linalg.norm(np.linalg.inv(a), axis=0)).astype(int)
+    n = itertools.product(*[range(-m, m + 1) for m in nmax])
+    Ls = np.array(list(n)) @ a
+    dist = np.linalg.norm(offsets[:, np.newaxis] + Ls[np.newaxis], axis=-1)
+    Ls = Ls[np.any(dist <= reach[:, np.newaxis], axis=0)]
+    return Ls[np.argsort(np.linalg.norm(Ls, axis=1), kind="stable")]
 
 
 def _estimate_rcut(cell, eval_gto_precision):

@@ -20,8 +20,8 @@ import numpy as np
 def test_mask(wf, e, epos, mask=None, tolerance=1e-6):
     # testvalue
     if mask is None:
-        num_e = len(wf.value()[1])
-        mask = np.random.randint(0, 2, num_e).astype(bool)
+        nconf = len(wf.value()[1])
+        mask = np.arange(nconf) % 2 == 0
     ratio, _ = wf.testvalue(e, epos, mask)
     ratio_ref = wf.testvalue(e, epos)[0]  # [mask]
     print("testvalue with mask", ratio, ratio_ref)
@@ -216,6 +216,31 @@ def test_wf_pgradient(wf, configs, delta=1e-5):
         return (0, 0)
     return max(error.values())  # Return maximum coefficient error
 
+
+
+def test_wf_laplacian(wf, configs, delta=1e-5):
+    """Tests the Laplacian from wf.gradient_laplacian(e, epos) against central
+    differences of wf.gradient(e, epos) times wf.testvalue(e, epos).
+
+    gradient_laplacian should return grad ln Psi and lap(Psi)/Psi at epos, with the other
+    electrons at their current positions.
+
+    :returns: max abs error
+    """
+    nconf, nelec = configs.configs.shape[0:2]
+    wf.recompute(configs)
+    lap = np.zeros((nconf, nelec), dtype=wf.dtype)
+    numeric = np.zeros((nconf, nelec), dtype=wf.dtype)
+    for e in range(nelec):
+        lap[:, e] = wf.gradient_laplacian(e, configs.electron(e))[1]
+        for d in range(3):
+            shift = delta * np.eye(3)[d]
+            epos = configs.make_irreducible(e, configs.configs[:, e, :] + shift)
+            plusgrad = wf.gradient(e, epos)[d] * wf.testvalue(e, epos)[0]
+            epos = configs.make_irreducible(e, configs.configs[:, e, :] - shift)
+            minugrad = wf.gradient(e, epos)[d] * wf.testvalue(e, epos)[0]
+            numeric[:, e] += (plusgrad - minugrad) / (2 * delta)
+    return np.amax(np.abs(lap - numeric))
 
 
 def relative_error(computed, reference):

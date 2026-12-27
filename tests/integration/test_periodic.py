@@ -20,15 +20,14 @@ from pyscf.pbc import gto, scf
 from pyscf.pbc.dft.multigrid import multigrid
 from pyscf.scf.addons import remove_linear_dep_
 import time
-import uuid
 
 
-def test_energy_li(li_cubic_ccecp):
+def test_energy_li(li_cubic_ccecp, tmp_path):
     cell, mf = li_cubic_ccecp
-    runtest(cell, mf, kind=0)
+    runtest(cell, mf, tmp_path / "vmc.hdf5", kind=0)
 
 
-def runtest(mol, mf, kind=0):
+def runtest(mol, mf, hdf_file, kind=0):
     kpt = mf.kpts[kind]
     dm = mf.make_rdm1()
     print("original dm shape", dm.shape)
@@ -59,7 +58,7 @@ def runtest(mol, mf, kind=0):
         tstep=4,
         accumulators={"energy": pyq.EnergyAccumulator(mol)},
         verbose=False,
-        hdf_file=str(uuid.uuid4()),
+        hdf_file=str(hdf_file),
     )
     print("VMC time", time.time() - start)
 

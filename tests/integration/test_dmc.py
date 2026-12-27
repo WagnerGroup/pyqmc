@@ -21,7 +21,6 @@ import numpy as np
 from pyqmc import reblock
 import pyqmc.api as pyq
 import pytest
-import uuid
 
 
 @pytest.mark.slow
@@ -64,12 +63,12 @@ def test():
     ), "energy not within {0} of -0.5: energy {1}".format(5 * err, np.mean(energy))
 
 
-def test_dmc_restarts(H_pbc_sto3g_krks, nconf=10):
+def test_dmc_restarts(H_pbc_sto3g_krks, tmp_path, nconf=10):
     """For PBCs, check to make sure there are no
     errors on restart."""
     mol, mf = H_pbc_sto3g_krks
     nconf = 10
-    fname = "test_dmc_restart_" + str(uuid.uuid4())
+    fname = str(tmp_path / "dmc_restart.hdf5")
 
     configs = pyq.initial_guess(mol, nconf)
     wf, _ = pyq.generate_wf(mol, mf, jastrow_kws=dict(na=0, nb=0))
@@ -77,7 +76,6 @@ def test_dmc_restarts(H_pbc_sto3g_krks, nconf=10):
     pyq.rundmc(wf, configs, nblocks=2, hdf_file=fname, accumulators={"energy": enacc})
     pyq.rundmc(wf, configs, nblocks=4, hdf_file=fname, accumulators={"energy": enacc})
     pyq.rundmc(wf, configs, nblocks=4, hdf_file=fname, accumulators={"energy": enacc})
-    os.remove(fname)
 
 
 if __name__ == "__main__":

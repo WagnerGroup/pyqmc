@@ -1,6 +1,6 @@
 Wave function testing utilities
 **********************************
 
-.. automodule:: pyqmc.testwf
+.. automodule:: pyqmc.wf.testwf
    :members:
    

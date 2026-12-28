@@ -167,7 +167,7 @@ def test_generic_wf_checks(h2o):
         assert item < 1e-10, k
     testwf.test_mask(wf, 0, configs.electron(0))
 
-    for func in [testwf.test_wf_gradient, testwf.test_wf_pgradient]:
+    for func in [testwf.test_wf_gradient, testwf.test_wf_laplacian, testwf.test_wf_pgradient]:
         err = [func(wf, configs, delta) for delta in [1e-4, 1e-5, 1e-6]]
         assert min(err) < 1e-4, err
     assert testwf.test_wf_gradient_laplacian(wf, configs)["grad"] < 1e-8

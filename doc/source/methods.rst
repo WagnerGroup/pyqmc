@@ -6,7 +6,7 @@ Monte Carlo methods
 Variational Monte Carlo
 -----------------------
 
-.. automodule:: pyqmc.mc
+.. automodule:: pyqmc.method.mc
    :members:
 
 
@@ -29,13 +29,13 @@ Wave function optimization
 Diffusion Monte Carlo
 ----------------------
 
-.. automodule:: pyqmc.dmc
+.. automodule:: pyqmc.method.dmc
    :members:
 
 
------------------------
-Orthogonal optimization
------------------------
+--------------------------------------
+Ensemble optimization (several states)
+--------------------------------------
 
-.. automodule:: pyqmc.optimize_ortho
-   :members:
+.. automodule:: pyqmc.method.ensemble_optimization
+   :members: optimize_ensemble

@@ -86,7 +86,7 @@ A Jastrow-CI basis, one state per determinant, sharing the orbitals and the Jast
 Slater determinant
 ----------------------
 
-.. automodule:: pyqmc.slater
+.. automodule:: pyqmc.wf.slater
    :members:
    
 
@@ -94,7 +94,7 @@ Slater determinant
 Jastrow factor
 ----------------------
 
-.. automodule:: pyqmc.jastrowspin
+.. automodule:: pyqmc.wf.jastrowspin
    :members:
  
 
@@ -102,7 +102,7 @@ Jastrow factor
 Three body jastrow factor
 ----------------------
 
-.. automodule:: pyqmc.three_body_jastrow
+.. automodule:: pyqmc.wf.three_body_jastrow
    :members:
 
 
@@ -110,7 +110,7 @@ Three body jastrow factor
 Geminal jastrow factor
 ----------------------
 
-.. automodule:: pyqmc.geminaljastrow
+.. automodule:: pyqmc.wf.geminaljastrow
    :members:
 
 
@@ -118,5 +118,5 @@ Geminal jastrow factor
 Multipy wave function
 ----------------------
 
-.. automodule:: pyqmc.multiplywf
+.. automodule:: pyqmc.wf.multiplywf
    :members:

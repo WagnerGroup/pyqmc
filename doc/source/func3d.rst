@@ -60,6 +60,6 @@ All func3d objects have the following interface, and the input arrays `rvec` and
     
 
 
-.. automodule:: pyqmc.func3d
+.. automodule:: pyqmc.wf.func3d
    :members:
    

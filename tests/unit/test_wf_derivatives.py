@@ -57,6 +57,7 @@ def run_tests(wf, epos, epsilon):
         ["gradient", "laplacian", "pgradient"],
         [
             testwf.test_wf_gradient,
+            testwf.test_wf_laplacian,
             testwf.test_wf_pgradient,
         ],
     ):
@@ -267,3 +268,20 @@ def test_superpose_wf(
     wf = AddWF(coeffs, wfs)
     configs = pyq.initial_guess(mol, nconf)
     run_tests(wf, configs, epsilon)
+
+
+def test_superpose_wf_updateinternals_no_saved_values(LiH_sto3g_rhf, nconf=10):
+    """AddWF.updateinternals without saved_values matches a recompute."""
+    mol, mf = LiH_sto3g_rhf
+    wf = AddWF([0.7, 0.3], [Slater(mol, mf), Slater(mol, mf)])
+
+    configs = pyq.initial_guess(mol, nconf, rng=0)
+    wf.recompute(configs)
+    e = 0
+    epos = configs.make_irreducible(e, configs.configs[:, e, :] + 1e-2)
+    wf.updateinternals(e, epos, configs)
+    updated = wf.value()
+    configs.move(e, epos, [True] * nconf)
+    recomputed = wf.recompute(configs)
+    np.testing.assert_allclose(updated[0], recomputed[0], rtol=1e-8)
+    np.testing.assert_allclose(updated[1], recomputed[1], rtol=1e-8)

@@ -82,8 +82,6 @@ def compute_value(updets, dndets, det_coeffs, state_starts=None):
     dnref = np.amax(dndets[1]).real
     phases = updets[0] * dndets[0]
     logvals = updets[1] - upref + dndets[1] - dnref
-
-    phases = updets[0] * dndets[0]
     if state_starts is None:
         wf_val = np.einsum("d,id->i", det_coeffs, phases * np.exp(logvals))
     else:

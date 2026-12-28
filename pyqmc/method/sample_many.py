@@ -250,11 +250,10 @@ def sample_overlap(
     `rng` is anything accepted by :func:`pyqmc.rng.get_rng`.
     """
     if hdf_file is not None and os.path.isfile(hdf_file):
-        with h5py.File(hdf_file, "r") as f:
-            with h5py.File(hdf_file, "r") as hdf:
-                print("Restarting")
-                if "configs" in hdf.keys():
-                    configs.load_hdf(hdf)
+        with h5py.File(hdf_file, "r") as hdf:
+            print("Restarting")
+            if "configs" in hdf.keys():
+                configs.load_hdf(hdf)
 
     wf = as_multiwf(wfs)
     return sample_overlap_run(wf, configs, tstep, nsteps_per_block, nblocks, energy, hdf_file, client, npartitions, verbose, rng=rng)

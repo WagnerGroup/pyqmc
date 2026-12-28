@@ -121,6 +121,7 @@ def test_select_derivatives(lih):
             assert v < 1e-5, k
         testwf.test_testvalue_many(wf, configs)
         assert min(testwf.test_wf_gradient(wf, configs, d) for d in [1e-4, 1e-5, 1e-6]) < 1e-5
+        assert min(testwf.test_wf_laplacian(wf, configs, d) for d in [1e-4, 1e-5, 1e-6]) < 1e-5
         for func in [testwf.test_wf_gradient_value, testwf.test_wf_gradient_laplacian]:
             for k, v in func(wf, configs).items():
                 assert v < 1e-10, (func.__name__, k, v)

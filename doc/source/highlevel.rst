@@ -2,5 +2,5 @@ High level functions
 **********************************
 
 
-.. automodule:: pyqmc.__init__
+.. automodule:: pyqmc.recipes
    :members:

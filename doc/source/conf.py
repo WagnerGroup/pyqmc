@@ -82,6 +82,7 @@ autodoc_mock_imports = [
     "pyscf.pbc.gto.eval_gto",
     "pyscf.lib",
     "h5py",
+    "pandas",
     "numpy",
     "numpy.linalg",
     "numpy",

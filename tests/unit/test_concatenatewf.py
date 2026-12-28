@@ -133,6 +133,8 @@ def check_single_wf(wf, configs, epsilon=1e-5):
     testwf.test_testvalue_many(wf, configs)
     err = [testwf.test_wf_gradient(wf, configs, delta) for delta in [1e-4, 1e-5, 1e-6, 1e-7]]
     assert min(err) < epsilon
+    err = [testwf.test_wf_laplacian(wf, configs, delta) for delta in [1e-4, 1e-5, 1e-6, 1e-7]]
+    assert min(err) < epsilon
     for func in [testwf.test_wf_gradient_value, testwf.test_wf_gradient_laplacian]:
         for k, v in func(wf, configs).items():
             assert v < 1e-10, (func.__name__, k, v)

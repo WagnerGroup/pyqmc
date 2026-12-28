@@ -507,63 +507,19 @@ def _single_atom_lap(
 
 
 @njit(cache=True)
-def max_distance_in_cell(lvecs):
+def gaussian_cutoffs(basis_ls, basis_arrays, splits, l_splits, expcutoff=20):
     """
-    calculate the maximum possible distance in the cell to estimate how many Ls are needed
-    """
-    combos = np.array(
-        [[1.0, 1.0, 1.0], [-1.0, 1.0, 1.0], [1.0, -1.0, 1.0], [1.0, 1.0, -1.0]]
-    )
-    vecs = combos @ lvecs
-    distances = np.sum(vecs**2, axis=-1)  # np.linalg.norm(vecs, axis=-1)
-    i = np.argmax(distances)
-    return vecs[i] / 2
+    Squared distances beyond which each contraction, and each atom, is neglected.
 
-
-@njit(cache=True)
-def calc_num_Ls(rvec, Ls, basis_arrays, basis_ls, splits, l_splits, expcutoff):
-    """
-    Not used
-    Calculate number of Ls to sum over for a particular rvec
-    """
-    res = np.ones(len(splits), dtype=np.int64)
-    r2 = np.zeros(rvec.shape[1])
-    split = 0
-    for a, v in enumerate(rvec):
-        for i, l in enumerate(basis_ls[l_splits[a] : l_splits[a + 1]]):
-            bas = basis_arrays[splits[split] : splits[split + 1]]
-            for j in np.arange(len(Ls))[::-1]:
-                min_exp = expcutoff + 1
-                r2[:] = np.sum((v - Ls[j]) ** 2, axis=-1)
-                for b in bas:
-                    logc = np.log(np.abs(b[1]))
-                    # assume r**l < 148**l
-                    min_exp = min(min_exp, np.amin(b[0] * r2 - logc))  # - 5 * l)
-                if min_exp < expcutoff:
-                    res[split] = max(res[split], j + 1)
-                    break
-            split += 1
-    return res
-
-
-@njit(cache=True)
-def max_Ls(Ls, lvecs, basis_ls, basis_arrays, splits, l_splits, expcutoff=20):
-    """
-    Ls: (nL, 3) list of (sorted) lattice points to check
-    lvecs: (3, 3) lattice vectors
     basis_ls: (ncontractions,) l value for every Gaussian contraction (concatenated together)
     basis_arrays: (ngaussians, 2) contraction coefficients for all Gaussian contractions (concatenated together)
     splits: (ncontractions+1,) indexing for basis_arrays
     l_splits: (natom+1,) indexing for basis_ls
     expcutoff: (float) value of exponent to cut off Gaussian evaluation
+
+    Returns atom_cutoff (natom,) and l_cutoff (ncontractions,)
     """
     natom = len(l_splits) - 1
-    Lmax = np.zeros(len(splits) - 1, dtype=np.int32)
-    Lmax_a = np.zeros(natom, dtype=np.int32)
-    min_exp = np.zeros(len(Ls))
-    v = max_distance_in_cell(lvecs)
-
-    r2 = np.sum((v - Ls) ** 2, axis=-1)
     split = 0
     atom_cutoff = np.zeros(natom)
     l_cutoff = np.zeros(len(basis_ls))
@@ -580,15 +536,8 @@ def max_Ls(Ls, lvecs, basis_ls, basis_arrays, splits, l_splits, expcutoff=20):
                     (expcutoff + log_c + lconst) / bas[:, 0]
                 )
             atom_cutoff[a] = max(atom_cutoff[a], l_cutoff[l_splits[a] + i])
-            for b in range(len(Ls)):
-                min_exp[b] = np.amin(
-                    bas[:, 0] * r2[b] - log_c - 0.5 * np.log(r2[b]) * l
-                )
-            where = np.where(min_exp < expcutoff)[0]
-            Lmax[split] = where.max() + 1 if len(where) > 0 else 1
-            Lmax_a[a] = max(Lmax_a[a], Lmax[split])
             split += 1
-    return Lmax_a, atom_cutoff, l_cutoff
+    return atom_cutoff, l_cutoff
 
 
 class PeriodicAtomicOrbitalEvaluator(gto.AtomicOrbitalEvaluator):
@@ -599,22 +548,23 @@ class PeriodicAtomicOrbitalEvaluator(gto.AtomicOrbitalEvaluator):
         self.kpts = kpts
         eval_gto_precision = 1e-2 if eval_gto_precision is None else eval_gto_precision
         self.rcut = _estimate_rcut(cell, eval_gto_precision)  # .max()
-        Ls = cell.get_lattice_Ls(rcut=self.rcut.max(), dimension=3)
-        self.Ls = Ls[np.argsort(np.linalg.norm(Ls, axis=1))]
         expcutoff = -3.5 * np.log(eval_gto_precision)  # this number is a guess
-        # print("expcutoff", expcutoff, np.exp(-expcutoff))
-        self.num_Ls, self.atom_cutoff, self.l_cutoff = max_Ls(
-            self.Ls,
-            cell.lattice_vectors(),
+        self.atom_cutoff, self.l_cutoff = gaussian_cutoffs(
             self.basis_ls,
             self.basis_arrays,
             self.splits,
             self.l_splits,
             expcutoff=expcutoff,
         )
-        # print("num_Ls", self.num_Ls)
-        # print("atom_cutoff", self.atom_cutoff)
-        # print("l_cutoff", self.l_cutoff)
+        # Each atom sums over the shortest num_Ls[a] of the sorted Ls, which must
+        # include every image within its cutoff of some point in the cell.
+        atom_rcut = np.sqrt(self.atom_cutoff)
+        self.Ls = pyqorb.lattice_images(cell, atom_rcut)
+        center, radius = pyqorb.cell_circumsphere(cell)
+        lmax = atom_rcut + radius + np.linalg.norm(cell.atom_coords() - center, axis=1)
+        self.num_Ls = np.searchsorted(
+            np.linalg.norm(self.Ls, axis=1), lmax, side="right"
+        ).astype(np.int32)
         self.Lmax = self.num_Ls.max()
 
         phases = np.exp(1j * self.Ls @ kpts.T)

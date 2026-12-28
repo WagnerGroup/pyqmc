@@ -103,7 +103,7 @@ def test_pbc(li_cubic_ccecp):
     warmup = 6
     wf = Slater(mol, mf)
     configs = initial_guess(mol, nconf)
-    obdm_dict = dict(mol=mol, orb_coeff=lowdin, kpts=kpts, nsweeps=4, warmup=10)
+    obdm_dict = dict(mol=mol, orb_coeff=lowdin, kpts=kpts, nsweeps=4, warmup=1000)
     obdm = OBDMAccumulator(**obdm_dict)
 
     df, coords = vmc(

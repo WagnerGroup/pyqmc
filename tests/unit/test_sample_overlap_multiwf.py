@@ -1,4 +1,5 @@
-"""sample_overlap takes one multi-wf object; a list is wrapped in ConcatenateWF."""
+"""sample_overlap takes one multi-wf object; a list is wrapped in ConcatenateWF.
+It takes a dictionary of accumulators, or a single one."""
 
 import concurrent.futures
 import copy
@@ -71,6 +72,29 @@ def test_client(lih_states):
         a = run(copy.deepcopy(wfs), mol, client)
         b = run(ConcatenateWF(copy.deepcopy(wfs)), mol, client)
     assert_same(a, b)
+
+
+def test_accumulator_dict(lih_states):
+    """A dictionary of accumulators prefixes each one's keys; a single accumulator
+    keeps its keys unprefixed. Sampling does not depend on the accumulators."""
+    mol, wfs = lih_states
+    ref = run(copy.deepcopy(wfs), mol)
+    energy = EnergyAccumulatorMultipleWF(pyq.EnergyAccumulator(mol))
+    weighted, unweighted, configs = sample_overlap(
+        copy.deepcopy(wfs),
+        pyq.initial_guess(mol, 40, rng=1),
+        {"a": energy, "b": energy},
+        nblocks=2,
+        nsteps_per_block=3,
+        rng=2,
+    )
+    assert set(weighted) == {p + k for p in "ab" for k in ref[0]}
+    for k in ref[0]:
+        np.testing.assert_array_equal(weighted["a" + k], ref[0][k])
+        np.testing.assert_array_equal(weighted["b" + k], ref[0][k])
+    for k in ref[1]:
+        np.testing.assert_array_equal(unweighted[k], ref[1][k])
+    np.testing.assert_array_equal(configs.configs, ref[2].configs)
 
 
 def test_compute_weights_and_single_wfs(lih_states):

@@ -64,6 +64,12 @@ def default_coulomb(mol, **kwargs):
 class EnergyAccumulator:
     """Returns local energy of each configuration in a dictionary.
 
+    The keys are the energy terms ke, ee, ei, ecp and their sum total, plus grad2
+    (the squared gradient of ln Psi, used by DMC) and total_sq (the squared modulus
+    of the local energy). Since total_sq averages like any other key, the variance
+    of the local energy is ``<total_sq> - |<total>|^2``;
+    :func:`pyqmc.recipes.read_mc_output` reports it.
+
     :parameter ecp_sampling: how the nonlocal ECP is sampled: 'threshold'
         (:class:`pyqmc.observables.ecp.ThresholdECP`) or 'fixed'
         (:class:`pyqmc.observables.ecp.FixedBudgetECP`). Which is faster
@@ -109,13 +115,15 @@ class EnergyAccumulator:
             ee = np.broadcast_to(ee, ke.shape).copy()
             ei = np.broadcast_to(ei, ke.shape).copy()
 
+        total = np.asarray(ke + ee + ei + ecp_val + ii)
         return {
             "ke": np.asarray(ke),
             "ee": ee,
             "ei": ei,
             "ecp": ecp_val,
             "grad2": grad2,
-            "total": np.asarray(ke + ee + ei + ecp_val + ii),
+            "total": total,
+            "total_sq": np.abs(total) ** 2,
         }
 
     def avg(self, configs, wf):
@@ -128,10 +136,10 @@ class EnergyAccumulator:
         return self.ecp.has_nonlocal_moves()
 
     def keys(self):
-        return set(["ke", "ee", "ei", "ecp", "total", "grad2"])
+        return set(["ke", "ee", "ei", "ecp", "total", "grad2", "total_sq"])
 
     def shapes(self):
-        return {"ke": (), "ee": (), "ei": (), "ecp": (), "total": (), "grad2": ()}
+        return {"ke": (), "ee": (), "ei": (), "ecp": (), "total": (), "grad2": (), "total_sq": ()}
 
 
 class LinearTransform:
@@ -353,8 +361,11 @@ class SymmetryAccumulatorPBC:
         """
         Inputs:
             symmetry_operators: dictionary of symmetry operator names and their respective unitary transformation matrices of shape (3,3)
-            origins: dictionary with the same keys as symmetry_operators with shape (3,)
+            origins: dictionary with the same keys as symmetry_operators with shape (3,);
+                each operator acts as R -> (R - origin) @ S + origin
 
+        For periodic configurations, the transformed electrons are wrapped back into
+        the cell, and each S must map the simulation cell lattice to itself.
         """
         self.symmetry_operators = symmetry_operators
         self.origins = origins
@@ -369,13 +380,26 @@ class SymmetryAccumulatorPBC:
             configs_copy.configs = np.einsum("ijk,kl->ijl", configs_copy.configs, S_matrix)
             configs_copy.configs += self.origins[S_name][np.newaxis, np.newaxis,:]
             if hasattr(configs, 'wrap') and hasattr(configs, 'lvecs'):
-                configs_copy.configs, configs_copy.wrap = enforce_pbc(configs_copy.lvecs, configs_copy.configs)
+                configs_copy.configs, wrap = enforce_pbc(configs_copy.lvecs, configs_copy.configs)
+                # The absolute positions are configs + wrap @ lvecs, so S also acts on
+                # the lattice vectors each walker has already wrapped by. Dropping
+                # them makes the ratio depend on that history at nonzero twists.
+                configs_copy.wrap = wrap + self._transform_wrap(configs.wrap, configs.lvecs, S_matrix)
             transformed_wf_value = wf.recompute(configs_copy)
             symmetry_observables[S_name] = (
                 transformed_wf_value[0] / original_wf_value[0]
             ) * np.exp(transformed_wf_value[1] - original_wf_value[1])
         wf.recompute(configs)
         return symmetry_observables
+
+    @staticmethod
+    def _transform_wrap(wrap, lvecs, S_matrix):
+        """wrap @ lvecs @ S in lattice coordinates; an integer array when S maps the
+        lattice to itself."""
+        M = lvecs @ S_matrix @ np.linalg.inv(lvecs)
+        if not np.allclose(M, np.rint(M), atol=1e-8):
+            raise ValueError("Symmetry operator does not map the simulation cell lattice to itself")
+        return wrap @ np.rint(M)
 
     def avg(self, configs, wf):
         return {k: np.mean(it, axis=0) for k, it in self(configs, wf).items()}

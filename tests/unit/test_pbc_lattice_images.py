@@ -49,3 +49,42 @@ def test_numba_evaluator_lattice_sum(large_cell):
     orbitals = PeriodicAtomicOrbitalEvaluator(cell)
     aos = np.asarray(orbitals.eval_gto("GTOval_sph", points))[0]
     assert np.max(np.abs(aos - reference)) < 1e-5
+
+
+@pytest.fixture(scope="module")
+def skewed_cell():
+    """A small cell with acute angles, where images beyond the nearest cells matter."""
+    a = np.array([[3.0, 0.0, 0.0], [2.2, 2.0, 0.0], [1.8, 1.0, 2.0]])
+    cell = pyscf.pbc.gto.Cell(
+        atom="Li 0 0 0",
+        basis="ccecpccpvdz",
+        ecp={"Li": "ccecp"},
+        a=a,
+        unit="B",
+        spin=1,
+        verbose=0,
+    )
+    cell.exp_to_discard = 0.1
+    cell.build()
+    points = np.random.default_rng(0).random((300, 3)) @ a
+    n = np.array(list(itertools.product(range(-8, 9), repeat=3)))
+    reference = pyscf.pbc.gto.eval_gto.eval_gto(
+        cell, "GTOval_sph", points, kpts=np.zeros((1, 3)), Ls=n @ a
+    )[0]
+    return cell, points, reference
+
+
+def test_pyscf_evaluator_skewed_cell(skewed_cell):
+    """At the default eval_gto_precision. Missing lattice images give errors of
+    about 0.3 here."""
+    cell, points, reference = skewed_cell
+    orbitals = PBCOrbitalEvaluatorKpoints(get_supercell(cell, np.eye(3)))
+    aos = orbitals.eval_gto("GTOval_sph", points)[0]
+    assert np.max(np.abs(aos - reference)) < 1e-4
+
+
+def test_numba_evaluator_skewed_cell(skewed_cell):
+    cell, points, reference = skewed_cell
+    orbitals = PeriodicAtomicOrbitalEvaluator(cell)
+    aos = np.asarray(orbitals.eval_gto("GTOval_sph", points))[0]
+    assert np.max(np.abs(aos - reference)) < 1e-4

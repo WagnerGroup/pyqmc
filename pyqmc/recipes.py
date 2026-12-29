@@ -357,6 +357,13 @@ def read_mc_output(
     reblock=None,
     exclude_keys=("configs", "weights", "block", "nconfig", "wrap"),
 ):
+    """Average the blocks of a VMC or DMC output file after `warmup` blocks.
+
+    Returns a dictionary with the mean of each quantity k and its standard error
+    k_err. For an energy accumulator, whose keys include total and total_sq, it
+    also gives the variance of the local energy, total_var = <total_sq> - |<total>|^2,
+    under the accumulator's prefix (for example energytotal_var).
+    """
     ret = {"fname": fname, "warmup": warmup, "reblock": reblock}
     with h5py.File(fname, "r") as f:
         for k in f.keys():
@@ -366,4 +373,8 @@ def read_mc_output(
                     vals = pyqmc.reblock.reblock(vals, reblock)
                 ret[k] = np.mean(vals, axis=0)
                 ret[k + "_err"] = scipy.stats.sem(vals, axis=0)
+    for k in list(ret):
+        if k.endswith("total_sq") and k[: -len("_sq")] in ret:
+            total = k[: -len("_sq")]
+            ret[total + "_var"] = ret[k] - np.abs(ret[total]) ** 2
     return ret

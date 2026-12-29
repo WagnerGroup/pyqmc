@@ -64,6 +64,12 @@ def default_coulomb(mol, **kwargs):
 class EnergyAccumulator:
     """Returns local energy of each configuration in a dictionary.
 
+    The keys are the energy terms ke, ee, ei, ecp and their sum total, plus grad2
+    (the squared gradient of ln Psi, used by DMC) and total_sq (the squared modulus
+    of the local energy). Since total_sq averages like any other key, the variance
+    of the local energy is ``<total_sq> - |<total>|^2``;
+    :func:`pyqmc.recipes.read_mc_output` reports it.
+
     :parameter ecp_sampling: how the nonlocal ECP is sampled: 'threshold'
         (:class:`pyqmc.observables.ecp.ThresholdECP`) or 'fixed'
         (:class:`pyqmc.observables.ecp.FixedBudgetECP`). Which is faster
@@ -109,13 +115,15 @@ class EnergyAccumulator:
             ee = np.broadcast_to(ee, ke.shape).copy()
             ei = np.broadcast_to(ei, ke.shape).copy()
 
+        total = np.asarray(ke + ee + ei + ecp_val + ii)
         return {
             "ke": np.asarray(ke),
             "ee": ee,
             "ei": ei,
             "ecp": ecp_val,
             "grad2": grad2,
-            "total": np.asarray(ke + ee + ei + ecp_val + ii),
+            "total": total,
+            "total_sq": np.abs(total) ** 2,
         }
 
     def avg(self, configs, wf):
@@ -128,10 +136,10 @@ class EnergyAccumulator:
         return self.ecp.has_nonlocal_moves()
 
     def keys(self):
-        return set(["ke", "ee", "ei", "ecp", "total", "grad2"])
+        return set(["ke", "ee", "ei", "ecp", "total", "grad2", "total_sq"])
 
     def shapes(self):
-        return {"ke": (), "ee": (), "ei": (), "ecp": (), "total": (), "grad2": ()}
+        return {"ke": (), "ee": (), "ei": (), "ecp": (), "total": (), "grad2": (), "total_sq": ()}
 
 
 class LinearTransform:

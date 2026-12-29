@@ -70,13 +70,24 @@ def invert_list_of_dicts(A, asarray=True):
         return {k: [a[k] for a in A] for k in A[0].keys()}
 
 
-def sample_overlap_run(wf, configs, tstep, nsteps_per_block, nblocks, energy,
+def _as_accumulator_dict(accumulators):
+    """None becomes {}; a single accumulator becomes {"": accumulator}, so its keys
+    are not prefixed."""
+    if accumulators is None:
+        return {}
+    if hasattr(accumulators, "avg"):
+        return {"": accumulators}
+    return accumulators
+
+
+def sample_overlap_run(wf, configs, tstep, nsteps_per_block, nblocks, accumulators,
                           hdf_file=None, client=None, npartitions=None, verbose=False,
                           rng=None):
     """
     Use a single core to sample over blocks
     """
     rng = pyqmc.rng.get_rng(rng)
+    accumulators = _as_accumulator_dict(accumulators)
     nconf, nelec, _ = configs.configs.shape
     # weighted and unweighted are dictionaries of arrays, accessed as
     # weighted[quantity][block, ...]. Each block is written straight into them,
@@ -89,9 +100,9 @@ def sample_overlap_run(wf, configs, tstep, nsteps_per_block, nblocks, energy,
             print("-", end="", flush=True)
         if client is None:
             with pyqmc.threads.limit():
-                w, u, configs = sample_overlap_worker(wf, configs, tstep, nsteps_per_block, energy, rng=rng)
+                w, u, configs = sample_overlap_worker(wf, configs, tstep, nsteps_per_block, accumulators, rng=rng)
         else:
-            w, u, configs = sample_overlap_client(wf, configs, tstep, nsteps_per_block, energy, client, npartitions, rng=rng)
+            w, u, configs = sample_overlap_client(wf, configs, tstep, nsteps_per_block, accumulators, client, npartitions, rng=rng)
         hdf_save(hdf_file, w, u, dict(tstep=tstep), configs)
 
         if not allocated:
@@ -106,7 +117,7 @@ def sample_overlap_run(wf, configs, tstep, nsteps_per_block, nblocks, energy,
     return weighted, unweighted, configs
 
 def sample_overlap_client(
-    wf, configs, tstep, nsteps, energy, client, npartitions, rng=None
+    wf, configs, tstep, nsteps, accumulators, client, npartitions, rng=None
 ):
     """
     Sample nblocks, saving every block.
@@ -114,7 +125,7 @@ def sample_overlap_client(
     configs: pyqmc.config.Config
     tstep: float
     nsteps: int
-    energy: Accumulator object
+    accumulators: dictionary of accumulator objects
     client: futures client
     npartitions: number of jobs to submit to the client.
     rng: anything accepted by pyqmc.rng.get_rng; each partition gets a child of it.
@@ -122,7 +133,7 @@ def sample_overlap_client(
     config = configs.split(npartitions)
     children = pyqmc.rng.get_rng(rng).spawn(len(config))
     runs = [
-        pyqmc.threads.submit(client, sample_overlap_worker, wf, conf, tstep, nsteps, energy, rng=child)
+        pyqmc.threads.submit(client, sample_overlap_worker, wf, conf, tstep, nsteps, accumulators, rng=child)
         for conf, child in zip(config, children)
     ]
     confweight = np.array([len(c.configs) for c in config], dtype=float)
@@ -160,10 +171,11 @@ def guide_drift(grads, psi2):
 
 
 @pyqmc.rng.worker
-def sample_overlap_worker(wf, configs, tstep, nsteps, energy, *, rng=None):
+def sample_overlap_worker(wf, configs, tstep, nsteps, accumulators, *, rng=None):
     r"""Run nstep Metropolis steps to sample a distribution proportional to
     :math:`\rho = \sum_i |\Psi_i|^2`, where :math:`\Psi_i` is state i of the multi-wf object wf.
     Moves drift along :math:`\nabla \ln \sqrt{\rho}` (see :func:`guide_drift`).
+    accumulators is a dictionary; the keys of accumulator k are prefixed with k.
     """
     wf = as_multiwf(wf)
     wf.recompute(configs)
@@ -208,9 +220,9 @@ def sample_overlap_worker(wf, configs, tstep, nsteps, energy, *, rng=None):
         unweighted_dat["acceptance"] = acc
         rolling_average(unweighted_block, unweighted_dat, nsteps)
         # Collect rolling average
-        if energy is not None:
-            weighted_dat = energy.avg(configs, wf, weights)
-            rolling_average(weighted_block, weighted_dat, nsteps)
+        for k, accumulator in accumulators.items():
+            weighted_dat = accumulator.avg(configs, wf, weights)
+            rolling_average(weighted_block, {k + m: v for m, v in weighted_dat.items()}, nsteps)
 
     return weighted_block, unweighted_block, configs
 
@@ -226,7 +238,7 @@ def rolling_average(block, data, nsteps):
 def sample_overlap(
     wfs,
     configs,
-    energy,
+    accumulators,
     nsteps_per_block=10,
     nblocks=10,
     tstep=0.5,
@@ -240,8 +252,11 @@ def sample_overlap(
 
     `wfs` is a multi-wf object whose states are the Psi_i, or a list of single
     wave functions, which is wrapped in :class:`pyqmc.wf.concatenatewf.ConcatenateWF`.
-    `energy` is an accumulator whose ``avg(configs, wf, weights)`` receives that
-    multi-wf object.
+    `accumulators` is a dictionary of accumulators, a single accumulator, or None.
+    Each accumulator's ``avg(configs, wf, weights)`` receives that multi-wf object.
+    As in :func:`pyqmc.method.mc.vmc`, the weighted keys of accumulator k are
+    prefixed with k. A single accumulator is treated as ``{"": accumulator}``, so
+    its keys are not prefixed.
 
     `verbose` prints one character per block, matching pyqmc.method.mc.vmc. It is
     off by default because callers that run several of these at once in threads
@@ -256,7 +271,7 @@ def sample_overlap(
                 configs.load_hdf(hdf)
 
     wf = as_multiwf(wfs)
-    return sample_overlap_run(wf, configs, tstep, nsteps_per_block, nblocks, energy, hdf_file, client, npartitions, verbose, rng=rng)
+    return sample_overlap_run(wf, configs, tstep, nsteps_per_block, nblocks, accumulators, hdf_file, client, npartitions, verbose, rng=rng)
 
 def normalize(weighted, unweighted):
     """

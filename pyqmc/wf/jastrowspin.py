@@ -13,6 +13,13 @@
 # copies or substantial portions of the Software.
 
 import numpy as np
+
+
+def _norm3(d):
+    dx = d[..., 0]
+    dy = d[..., 1]
+    dz = d[..., 2]
+    return np.sqrt(dx * dx + dy * dy + dz * dz)
 import pyqmc.wf.func3d as func3d
 from pyqmc.wf.norm import NORM_KEY, SettableNorm, new_norm_parameter
 
@@ -90,7 +97,7 @@ class JastrowSpin(SettableNorm):
         # Update bvalues according to spin case
         for j, d in enumerate([d_upup, d_updown, d_downdown]):
             d = np.asarray(d)
-            r = np.linalg.norm(d, axis=-1)
+            r = _norm3(d)
             self._bvalues[:, :, j] = np.sum(self.b_basis.value(d, r), axis=1)
 
         # electron-ion distances
@@ -128,12 +135,10 @@ class JastrowSpin(SettableNorm):
             bupdate, bvals = self._b_update(e, epos, mask)
         else:
             aupdate, bupdate, bvals = [s[mask] for s in saved_values]
-        self._avalues[:, :, :, edown][mask] += aupdate - self._a_partial[e][mask]
-        self._bvalues[:, :, edown : edown + 2][mask] += (
-            bupdate - self._b_partial[e][mask]
-        )
-        self._a_partial[e][mask] = aupdate
-        self._update_b_partial(e, epos, mask, bvals)
+        self._avalues[mask, :, :, edown] += aupdate - self._a_partial[e, mask]
+        self._bvalues[mask, :, edown : edown + 2] += bupdate - self._b_partial[e, mask]
+        self._a_partial[e, mask] = aupdate
+        self._update_b_partial(e, epos, mask, bvals, bupdate)
         self._configscurrent.move(e, epos, mask)
 
     def _a_update(self, e, epos, mask):
@@ -154,7 +159,7 @@ class JastrowSpin(SettableNorm):
         else:
             d = np.asarray(epos.dist.pairwise(self.atom_coords, epos.configs[mask]))
             d = np.moveaxis(d, 2, 0)
-        r = np.linalg.norm(d, axis=-1)
+        r = _norm3(d)
         a_partial_e = self.a_basis.value(d, r)
         return a_partial_e
 
@@ -181,7 +186,7 @@ class JastrowSpin(SettableNorm):
         else:
             d = np.asarray(epos.dist.pairwise(current, epos.configs[mask]))
             d = np.moveaxis(d, 2, 0)
-        r = np.linalg.norm(d, axis=-1)
+        r = _norm3(d)
         b_partial_e = np.zeros((*r.shape[:-1], *self._b_partial.shape[2:]))
 
         bvals = self.b_basis.value(d, r)
@@ -206,7 +211,7 @@ class JastrowSpin(SettableNorm):
         d = np.asarray(
             epos.dist.dist_i(self._configscurrent.configs[mask], epos.configs[mask])
         )
-        r = np.linalg.norm(d, axis=-1)
+        r = _norm3(d)
         b_partial_e = np.zeros(
             (e.shape[0], *r.shape[:-1], *self._b_partial.shape[2:])
         )
@@ -218,7 +223,14 @@ class JastrowSpin(SettableNorm):
 
         return b_partial_e
 
-    def _update_b_partial(self, e, epos, mask, savedbvals):
+    def _get_not_e(self, e, nelec):
+        cache = getattr(self, "_not_e_cache", None)
+        if cache is None or len(cache) != nelec:
+            cache = [np.arange(nelec) != i for i in range(nelec)]
+            self._not_e_cache = cache
+        return cache[e]
+
+    def _update_b_partial(self, e, epos, mask, savedbvals, bupdate=None):
         r"""
           Calculate b (e-e) partial sum contributions from electron e
         _b_partial_e is the array :math:`B^p_{ils} = \sum_s b_l(r^i_{es}`, with e fixed; :math:`s` indexes over :math:`\uparrow` (:math:`\alpha`) and :math:`\downarrow` (:math:`\beta`) sums, not including electron e.
@@ -230,23 +242,22 @@ class JastrowSpin(SettableNorm):
               mask: mask over configs axis, only return values for configs where mask==True. b_partial_e might have a smaller configs axis than epos, _configscurrent, and _b_partial because of the mask.
         """
         nup = self._mol.nelec[0]
-        sep = nup - int(e < nup)
-        not_e = np.arange(self._nelec) != e
+        not_e = self._get_not_e(e, self._nelec)
         edown = int(e >= nup)
-        dold = np.asarray(
-            epos.dist.dist_i(
-                self._configscurrent.configs[mask][:, not_e],
-                self._configscurrent.configs[mask, e],
-            )
-        )
-        rold = np.linalg.norm(dold, axis=-1)
+        cur_masked = self._configscurrent.configs[mask]
+        dold = epos.dist.dist_i(cur_masked[:, not_e], cur_masked[:, e])
+        rold = _norm3(dold)
         eind, mind = np.ix_(not_e, mask)
 
         oldbvals = self.b_basis.value(dold, rold)
         bdiff = savedbvals - oldbvals
         self._b_partial[eind, mind, :, edown] += np.moveaxis(bdiff, 1, 0)
-        self._b_partial[e, ..., 0][mask] = savedbvals[..., :sep, :].sum(axis=-2)
-        self._b_partial[e, ..., 1][mask] = savedbvals[..., sep:, :].sum(axis=-2)
+        if bupdate is not None:
+            self._b_partial[e, mask] = bupdate
+        else:
+            sep = nup - int(e < nup)
+            self._b_partial[e, mask, :, 0] = savedbvals[..., :sep, :].sum(axis=-2)
+            self._b_partial[e, mask, :, 1] = savedbvals[..., sep:, :].sum(axis=-2)
 
     def value(self):
         """Compute the current log value of the wavefunction, divided by exp(log_norm);
@@ -264,126 +275,120 @@ class JastrowSpin(SettableNorm):
         nconf, nelec = self._configscurrent.configs.shape[:2]
         nup = self._mol.nelec[0]
 
-        # Get e-e and e-ion distances
-        not_e = np.arange(nelec) != e
-        dnew = np.asarray(
-            epos.dist.dist_i(self._configscurrent.configs, epos.configs)[:, not_e]
-        )
-        dinew = np.asarray(epos.dist.dist_i(self.atom_coords, epos.configs))
-        rnew = np.linalg.norm(dnew, axis=-1)
-        rinew = np.linalg.norm(dinew, axis=-1)
+        not_e = self._get_not_e(e, nelec)
+        dnew = epos.dist.dist_i(self._configscurrent.configs[:, not_e], epos.configs)
+        dinew = epos.dist.dist_i(self.atom_coords, epos.configs)
+        rnew = _norm3(dnew)
+        rinew = _norm3(dinew)
 
-        grad = np.zeros((3, nconf))
-
-        # Check if selected electron is spin up or down
         eup = int(e < nup)
         edown = int(e >= nup)
+        sep = nup - eup
 
         bgrad = self.b_basis.gradient(dnew, rnew)  # (configs, electrons, basis, xyz)
         bcoeff = self.parameters["bcoeff"]
-        grad += np.einsum(
-            "b,cbx->xc", bcoeff[:, edown], bgrad[:, : nup - eup].sum(axis=1)
-        )
-        grad += np.einsum(
-            "b,cbx->xc", bcoeff[:, 1 + edown], bgrad[:, nup - eup :].sum(axis=1)
+        grad_c = (
+            np.matmul(bcoeff[:, edown], bgrad[:, :sep].sum(axis=1))
+            + np.matmul(bcoeff[:, 1 + edown], bgrad[:, sep:].sum(axis=1))
         )
 
         agrad = self.a_basis.gradient(dinew, rinew)  # (configs, atoms, basis, xyz)
         acoeff = self.parameters["acoeff"][:, :, edown]
-        grad += np.einsum("ab,cabx->xc", acoeff, agrad)
+        grad_c += np.matmul(acoeff.ravel(), agrad.reshape(nconf, -1, 3))
 
-        return grad
+        return grad_c.T
 
     def gradient_value(self, e, epos):
         r""""""
         nconf, nelec = self._configscurrent.configs.shape[:2]
         nup = self._mol.nelec[0]
 
-        # Get e-e and e-ion distances
-        not_e = np.arange(nelec) != e
-        dnew = np.asarray(
-            epos.dist.dist_i(self._configscurrent.configs[:, not_e], epos.configs)
-        )
-        dinew = np.asarray(epos.dist.dist_i(self.atom_coords, epos.configs))
-        rnew = np.linalg.norm(dnew, axis=-1)
-        rinew = np.linalg.norm(dinew, axis=-1)
+        not_e = self._get_not_e(e, nelec)
+        dnew = epos.dist.dist_i(self._configscurrent.configs[:, not_e], epos.configs)
+        dinew = epos.dist.dist_i(self.atom_coords, epos.configs)
+        rnew = _norm3(dnew)
+        rinew = _norm3(dinew)
 
-        grad = np.zeros((3, nconf))
-
-        # Check if selected electron is spin up or down
         eup = int(e < nup)
         edown = int(e >= nup)
+        sep = nup - eup
 
-        b_partial_e = np.zeros((*rnew.shape[:-1], *self._b_partial.shape[2:]))
+        b_partial_e = np.empty((*rnew.shape[:-1], *self._b_partial.shape[2:]))
         bgrad, bval = self.b_basis.gradient_value(
             dnew, rnew
         )  # (configs, electrons, basis, xyz)
         bcoeff = self.parameters["bcoeff"]
-        grad += np.einsum(
-            "b,cbx->xc", bcoeff[:, edown], bgrad[:, : nup - eup].sum(axis=1)
-        )
-        grad += np.einsum(
-            "b,cbx->xc", bcoeff[:, 1 + edown], bgrad[:, nup - eup :].sum(axis=1)
-        )
-        b_partial_e[..., 0] = bval[..., : nup - eup, :].sum(axis=-2)
-        b_partial_e[..., 1] = bval[..., nup - eup :, :].sum(axis=-2)
+        n_other = nelec - 1
+        if sep == 0:
+            b1 = bgrad[:, 0] if n_other == 1 else bgrad.sum(axis=1)
+            grad_c = np.matmul(bcoeff[:, 1 + edown], b1)
+            b_partial_e[..., 0] = 0.0
+            b_partial_e[..., 1] = bval[:, 0, :] if n_other == 1 else bval.sum(axis=-2)
+        elif sep == n_other:
+            b0 = bgrad[:, 0] if n_other == 1 else bgrad.sum(axis=1)
+            grad_c = np.matmul(bcoeff[:, edown], b0)
+            b_partial_e[..., 0] = bval[:, 0, :] if n_other == 1 else bval.sum(axis=-2)
+            b_partial_e[..., 1] = 0.0
+        else:
+            b0 = bgrad[:, 0] if sep == 1 else bgrad[:, :sep].sum(axis=1)
+            b1 = bgrad[:, sep] if (n_other - sep) == 1 else bgrad[:, sep:].sum(axis=1)
+            grad_c = np.matmul(bcoeff[:, edown], b0) + np.matmul(bcoeff[:, 1 + edown], b1)
+            b_partial_e[..., 0] = bval[:, 0, :] if sep == 1 else bval[:, :sep, :].sum(axis=-2)
+            b_partial_e[..., 1] = bval[:, sep, :] if (n_other - sep) == 1 else bval[:, sep:, :].sum(axis=-2)
 
-        a_partial_e = np.zeros((*rinew.shape, self._a_partial.shape[3]))
         agrad, a_partial_e = self.a_basis.gradient_value(dinew, rinew)
         acoeff = self.parameters["acoeff"][:, :, edown]
-        grad += np.einsum("ab,cabx->xc", acoeff, agrad)
+        grad_c += np.matmul(acoeff.ravel(), agrad.reshape(nconf, -1, 3))
 
         deltaa = a_partial_e - self._a_partial[e]
-        a_val = np.einsum("...ab,ab->...", deltaa, acoeff)
+        a_val = deltaa.reshape(nconf, -1) @ acoeff.ravel()
         deltab = b_partial_e - self._b_partial[e]
-        b_val = np.einsum("...jk,jk->...", deltab, bcoeff[:, edown : edown + 2])
+        b_val = deltab.reshape(nconf, -1) @ bcoeff[:, edown : edown + 2].ravel()
         val = np.exp(b_val + a_val)
-        return grad, val, (a_partial_e, b_partial_e, bval)
+        return grad_c.T, val, (a_partial_e, b_partial_e, bval)
 
     def gradient_laplacian(self, e, epos):
         """ """
         nconf, nelec = self._configscurrent.configs.shape[:2]
         nup = self._mol.nelec[0]
 
-        # Get e-e and e-ion distances
-        not_e = np.arange(nelec) != e
-        dnew = np.asarray(
-            epos.dist.dist_i(self._configscurrent.configs, epos.configs)[:, not_e]
-        )
-        dinew = np.asarray(epos.dist.dist_i(self.atom_coords, epos.configs))
-        rnew = np.linalg.norm(dnew, axis=-1)
-        rinew = np.linalg.norm(dinew, axis=-1)
+        not_e = self._get_not_e(e, nelec)
+        dnew = epos.dist.dist_i(self._configscurrent.configs[:, not_e], epos.configs)
+        dinew = epos.dist.dist_i(self.atom_coords, epos.configs)
+        rnew = _norm3(dnew)
+        rinew = _norm3(dinew)
 
         eup = int(e < nup)
         edown = int(e >= nup)
+        sep = nup - eup
 
-        grad = np.zeros((3, nconf))
-        lap = np.zeros(nconf)
         # a-value component
         agrad, alap = self.a_basis.gradient_laplacian(dinew, rinew)
-        acoeff = self.parameters["acoeff"][:, :, edown]
-        grad += np.einsum("ab,cabx->xc", acoeff, agrad)  # config, atom, basis, xyz
-        lap += np.einsum("ab,cabx->c", acoeff, alap)
+        acoeff_flat = self.parameters["acoeff"][:, :, edown].ravel()
+        grad_c = np.matmul(acoeff_flat, agrad.reshape(nconf, -1, 3))
+        lap = alap.reshape(nconf, -1) @ acoeff_flat
 
         # b-value component
         bgrad, blap = self.b_basis.gradient_laplacian(
             dnew, rnew
         )  # (configs, electrons, basis, xyz)
         bcoeff = self.parameters["bcoeff"]
-        grad += np.einsum(
-            "b,cbx->xc", bcoeff[:, edown], bgrad[:, : nup - eup].sum(axis=1)
-        )
-        grad += np.einsum(
-            "b,cbx->xc", bcoeff[:, 1 + edown], bgrad[:, nup - eup :].sum(axis=1)
-        )
-        lap += np.einsum(
-            "b,cbx->c", bcoeff[:, edown], blap[:, : nup - eup].sum(axis=1)
-        )
-        lap += np.einsum(
-            "b,cbx->c", bcoeff[:, 1 + edown], blap[:, nup - eup :].sum(axis=1)
-        )
+        bc0 = bcoeff[:, edown]
+        bc1 = bcoeff[:, 1 + edown]
+        n_other = nelec - 1
+        if sep > 0:
+            b0 = bgrad[:, 0] if sep == 1 else bgrad[:, :sep].sum(axis=1)
+            l0 = blap[:, 0, :, 0] if sep == 1 else blap[:, :sep, :, 0].sum(axis=1)
+            grad_c += np.matmul(bc0, b0)
+            lap += l0 @ bc0
+        if sep < n_other:
+            b1 = bgrad[:, sep] if (n_other - sep) == 1 else bgrad[:, sep:].sum(axis=1)
+            l1 = blap[:, sep, :, 0] if (n_other - sep) == 1 else blap[:, sep:, :, 0].sum(axis=1)
+            grad_c += np.matmul(bc1, b1)
+            lap += l1 @ bc1
 
-        return grad, lap + np.sum(grad**2, axis=0)
+        grad = grad_c.T
+        return grad, lap + (grad * grad).sum(axis=0)
 
     def testvalue(self, e, epos, mask=None):
         r"""

@@ -144,18 +144,14 @@ class CutoffCuspFunction:
     def gradient_value(self, rvec, r):
         rcut = self.parameters["rcut"]
         gamma = self.parameters["gamma"]
-        r = r[..., np.newaxis]
-        y = r / rcut
-        y1 = y - 1
-
+        y1 = r / rcut - 1.0
         a = y1 * y1
-        b = (a * y1 + 1) / 3
-        ogb = 1 / (1 + gamma * b)
-        c = ogb * ogb / (rcut * r)
-
-        grad = -rvec * a * c * rcut
-        value = -np.squeeze(b * ogb, axis=-1) + 1 / (3 + gamma)
-        return grad, value * rcut
+        b = (a * y1 + 1.0) * (1.0 / 3.0)
+        ogb = 1.0 / (1.0 + gamma * b)
+        fac = -(a * ogb * ogb) / r
+        grad = rvec * fac[..., np.newaxis]
+        value = (-b * ogb + 1.0 / (3.0 + gamma)) * rcut
+        return grad, value
 
     def laplacian(self, rvec, r):
         return self.gradient_laplacian(rvec, r)[1]
@@ -163,20 +159,18 @@ class CutoffCuspFunction:
     def gradient_laplacian(self, rvec, r):
         rcut = self.parameters["rcut"]
         gamma = self.parameters["gamma"]
-        r = r[..., np.newaxis]
         y = r / rcut
-        y1 = y - 1
-
+        y1 = y - 1.0
         a = y1 * y1
-        b = (a * y1 + 1) / 3
-        c = 1 / (1 + gamma * b) ** 2 / r
-
-        grad = -a * c * rvec
-        temp = y1 - a * a * gamma / (1 + gamma * b)
+        b = (a * y1 + 1.0) * (1.0 / 3.0)
+        ogb = 1.0 / (1.0 + gamma * b)
+        c = ogb * ogb / r
+        grad = rvec * (-a * c)[..., np.newaxis]
+        temp = y1 - a * a * (gamma * ogb)
         temp *= y
         temp += a
-        lap = -c * 2 * temp
-        return grad, np.squeeze(lap, axis=-1)
+        lap = -2.0 * c * temp
+        return grad, lap
 
     def pgradient(self, rvec, r):
         r"""
@@ -328,48 +322,126 @@ class CutoffFunc3dEvaluator:
         for b in basis_functions:
             assert b.parameters["rcut"] == rcut
         self.basis_functions = basis_functions
-        self.rcut = rcut
+        self.rcut = float(rcut)
         self.nbas = len(basis_functions)
+        # Partition PolyPadeFunction basis elements for single-pass vectorized evaluation
+        self._pade_indices = [
+            i for i, b in enumerate(basis_functions) if type(b) is PolyPadeFunction
+        ]
+        self._other_indices = [
+            i for i, b in enumerate(basis_functions) if type(b) is not PolyPadeFunction
+        ]
+        # Fast contiguous slice check (typical layout: [CutoffCusp, PolyPade, ...] or all PolyPade)
+        if len(self._pade_indices) >= 2:
+            if self._pade_indices == list(
+                range(self._pade_indices[0], self._pade_indices[0] + len(self._pade_indices))
+            ):
+                self._pade_slice = slice(
+                    self._pade_indices[0], self._pade_indices[0] + len(self._pade_indices)
+                )
+            else:
+                self._pade_slice = self._pade_indices
+            self._pade_funcs = [basis_functions[i] for i in self._pade_indices]
+        else:
+            self._pade_slice = None
+            self._pade_funcs = None
+            self._other_indices = list(range(self.nbas))
+        self._other_val = [(i, getattr(basis_functions[i], "value", None)) for i in self._other_indices]
+        self._other_gv = [(i, getattr(basis_functions[i], "gradient_value", None)) for i in self._other_indices]
+        self._other_gl = [(i, getattr(basis_functions[i], "gradient_laplacian", None)) for i in self._other_indices]
 
     def __len__(self):
         return self.nbas
 
     def value(self, d, r):
-        # r = np.linalg.norm(d)
         select = r < self.rcut
-        out = np.zeros((self.nbas, *r.shape))
+        out = np.zeros((*r.shape, self.nbas))
         rselect = r[select]
-        dselect = None if d is None else d[select]
-        tmp = np.zeros(r.shape)
-        for l, b in enumerate(self.basis_functions):
-            tmp[select] = b.value(dselect, rselect)
-            out[l] = tmp
+        if rselect.size == 0:
+            return out
+        valsel = np.empty((rselect.shape[0], self.nbas))
+        if self._pade_funcs is not None:
+            betas = np.fromiter(
+                (b.parameters["beta"] for b in self._pade_funcs),
+                dtype=float,
+                count=len(self._pade_funcs),
+            )
+            z = rselect / self.rcut
+            p = (((3.0 * z - 8.0) * z + 6.0) * (z * z))[:, np.newaxis]
+            valsel[:, self._pade_slice] = (1.0 - p) / (1.0 + p * betas)
+        if self._other_val:
+            dselect = None if d is None else d[select]
+            for l, f in self._other_val:
+                valsel[:, l] = f(dselect, rselect)
+        out[select] = valsel
+        return out
 
-        return np.moveaxis(out, 0, -1)
-
-    def _grad_x(self, d, r, funcs):
+    def gradient_value(self, d, r):
         d = np.asarray(d)
         select = r < self.rcut
-        dselect = d[select]
-        rselect = r[select]
-        gradsel = np.zeros((*rselect.shape, self.nbas, 3))
-        scalsel = np.zeros((*rselect.shape, self.nbas))  # lap or val
-        for l, f in enumerate(funcs):
-            gradsel[..., l, :], scalsel[..., l] = f(dselect, rselect)
         grad = np.zeros((*r.shape, self.nbas, 3))
         scal = np.zeros((*r.shape, self.nbas))
+        rselect = r[select]
+        if rselect.size == 0:
+            return grad, scal
+        dselect = d[select]
+        gradsel = np.empty((rselect.shape[0], self.nbas, 3))
+        scalsel = np.empty((rselect.shape[0], self.nbas))
+        if self._pade_funcs is not None:
+            betas = np.fromiter(
+                (b.parameters["beta"] for b in self._pade_funcs),
+                dtype=float,
+                count=len(self._pade_funcs),
+            )
+            inv_rcut = 1.0 / self.rcut
+            z1 = rselect * inv_rcut - 1.0
+            z12 = z1 * z1
+            p = ((3.0 * z12 + 4.0 * z1) * z12 + 1.0)[:, np.newaxis]
+            obp = 1.0 / (1.0 + p * betas)
+            scale = -(1.0 + betas) * (12.0 * inv_rcut * inv_rcut)
+            grad_rvec = (z12[:, np.newaxis] * (obp * obp)) * scale
+            gradsel[:, self._pade_slice, :] = grad_rvec[:, :, np.newaxis] * dselect[:, np.newaxis, :]
+            scalsel[:, self._pade_slice] = (1.0 - p) * obp
+        for l, f in self._other_gv:
+            gradsel[:, l, :], scalsel[:, l] = f(dselect, rselect)
         grad[select] = gradsel
         scal[select] = scalsel
         return grad, scal
 
-    def gradient_value(self, d, r):
-        funcs = [b.gradient_value for b in self.basis_functions]
-        return self._grad_x(d, r, funcs)
-
     def gradient_laplacian(self, d, r):
-        funcs = [b.gradient_laplacian for b in self.basis_functions]
-        g, l = self._grad_x(d, r, funcs)
-        return g, l[..., np.newaxis]
+        d = np.asarray(d)
+        select = r < self.rcut
+        grad = np.zeros((*r.shape, self.nbas, 3))
+        scal = np.zeros((*r.shape, self.nbas))
+        rselect = r[select]
+        if rselect.size == 0:
+            return grad, scal[..., np.newaxis]
+        dselect = d[select]
+        gradsel = np.empty((rselect.shape[0], self.nbas, 3))
+        scalsel = np.empty((rselect.shape[0], self.nbas))
+        if self._pade_funcs is not None:
+            betas = np.fromiter(
+                (b.parameters["beta"] for b in self._pade_funcs),
+                dtype=float,
+                count=len(self._pade_funcs),
+            )
+            inv_rcut = 1.0 / self.rcut
+            z1 = rselect * inv_rcut - 1.0
+            z12 = z1 * z1
+            p = ((3.0 * z12 + 4.0 * z1) * z12 + 1.0)[:, np.newaxis]
+            obp = 1.0 / (1.0 + p * betas)
+            scale = -(1.0 + betas) * (12.0 * inv_rcut * inv_rcut)
+            grad_rvec = (z12[:, np.newaxis] * (obp * obp)) * scale
+            gradsel[:, self._pade_slice, :] = grad_rvec[:, :, np.newaxis] * dselect[:, np.newaxis, :]
+            z_sq_z12 = (24.0 * (z1 + 1.0) ** 2 * z12)[:, np.newaxis]
+            scalsel[:, self._pade_slice] = grad_rvec * (
+                (5.0 + 2.0 / z1)[:, np.newaxis] - z_sq_z12 * (betas * obp)
+            )
+        for l, f in self._other_gl:
+            gradsel[:, l, :], scalsel[:, l] = f(dselect, rselect)
+        grad[select] = gradsel
+        scal[select] = scalsel
+        return grad, scal[..., np.newaxis]
 
     def gradient(self, d, r):
         return self.gradient_value(d, r)[0]

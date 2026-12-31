@@ -86,6 +86,10 @@ class JoinParameters:
 
 
 def sherman_morrison_ms(e, inv, vec):
+    if inv.shape[-1] == 1:
+        ratio = vec[:, :, 0] * inv[:, :, 0, 0]
+        invnew = (inv[:, :, 0, 0] / ratio)[:, :, np.newaxis, np.newaxis]
+        return ratio, invnew
     tmp = np.einsum("edk,edkj->edj", vec, inv)
     ratio = tmp[:, :, e]
     inv_ratio = inv[:, :, :, e] / ratio[:, :, np.newaxis]
@@ -360,7 +364,7 @@ class Slater(SettableNorm):
         s = int(e >= self._nelec[0])
         if mask is None:
             mask = np.ones(epos.configs.shape[0], dtype=bool)
-        is_zero = np.sum(np.isinf(self._dets[s][1]))
+        is_zero = np.isinf(self._dets[s][1]).any()
         if is_zero:
             warnings.warn(
                 "Found a zero in the wave function. Recomputing everything. This should not happen often."
@@ -409,14 +413,25 @@ class Slater(SettableNorm):
 
         :returns: ratios with a leading state axis, (nstates, nconfig, ...)"""
         s = int(e >= self._nelec[0]) if spin is None else spin
+        eeff = e - s * self._nelec[0]
+        inv_col = (
+            self._inverse[s][..., eeff]
+            if mask is None
+            else self._inverse[s][mask][..., eeff]
+        )
+        if len(self.parameters["det_coeff"]) == 1:
+            if inv_col.ndim == 3:
+                if vec.ndim == 3:
+                    if inv_col.shape[-1] == 1:
+                        return vec[:, 0, 0] * inv_col[:, 0, 0]
+                    return (vec[:, 0, :] * inv_col[:, 0, :]).sum(axis=-1)
+                return (vec[..., 0, :] * inv_col[:, np.newaxis, 0, :]).sum(axis=-1)
+            if vec.ndim == 3:
+                return np.einsum("ij,ijk->ik", vec[:, 0, :], inv_col[:, 0, :, :])
+
         if mask is None:
             mask = [True] * vec.shape[0]
-
-        ratios = np.einsum(
-            "i...dj,idj...->i...d",
-            vec,
-            self._inverse[s][mask][..., e - s * self._nelec[0]],
-        )
+        ratios = np.einsum("i...dj,idj...->i...d", vec, inv_col)
 
         upref = np.amax(self._dets[0][1]).real
         dnref = np.amax(self._dets[1][1]).real
@@ -481,12 +496,16 @@ class Slater(SettableNorm):
 
         :returns: ratios with a leading state axis, (nstates, ncomponents, nconfig, ...)"""
         s = int(e >= self._nelec[0]) if spin is None else spin
+        inv_col = self._inverse[s][..., e - s * self._nelec[0]]
 
-        ratios = np.einsum(
-            "ei...dj,idj...->ei...d",
-            vec,
-            self._inverse[s][..., e - s * self._nelec[0]],
-        )
+        if len(self.parameters["det_coeff"]) == 1:
+            if vec.ndim == 4:
+                if inv_col.shape[-1] == 1:
+                    return vec[:, :, 0, 0] * inv_col[:, 0, 0]
+                return (vec[:, :, 0, :] * inv_col[:, 0, :]).sum(axis=-1)
+            return (vec[..., 0, :] * inv_col[np.newaxis, :, np.newaxis, 0, :]).sum(axis=-1)
+
+        ratios = np.einsum("ei...dj,idj...->ei...d", vec, inv_col)
 
         det_array = self._det_array_cached()
         if self._multi:
